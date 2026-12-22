@@ -1,0 +1,132 @@
+// Package spi defines the pure storage, identity, relation, revision, and clock
+// service-provider interfaces that connect air-authz to any host application.
+//
+// It depends only on the value-type packages (schema, expr, scope) and the Go
+// standard library.
+package spi
+
+import (
+	"github.com/A1rcreach/air-kit/go/authz/expr"
+	"github.com/A1rcreach/air-kit/go/authz/schema"
+	"github.com/A1rcreach/air-kit/go/authz/scope"
+)
+
+// Effect is whether a rule permits or forbids matching actions.
+type Effect string
+
+const (
+	EffectAllow Effect = "allow"
+	EffectDeny  Effect = "deny"
+)
+
+// Rule is a single allow or deny statement over one or more action patterns,
+// guarded by typed conditions and an optional result-field projection.
+type Rule struct {
+	Effect  Effect      `json:"effect"`
+	Actions []string    `json:"actions"`
+	When    []expr.Cond `json:"when,omitempty"`
+	Fields  []string    `json:"fields,omitempty"`
+}
+
+// FieldSet returns the explicit FieldSet projection of r.
+// Empty r.Fields means unrestricted (AllFields).
+func (r Rule) FieldSet() schema.FieldSet {
+	return schema.FieldSetFromRule(r.Fields)
+}
+
+// MatchesAction reports whether any pattern in r.Actions matches action.
+// When explicitOnly is true, wildcards never match.
+func (r Rule) MatchesAction(action string, explicitOnly bool) bool {
+	for _, pat := range r.Actions {
+		if schema.MatchPattern(pat, action, explicitOnly) {
+			return true
+		}
+	}
+	return false
+}
+
+// GrantSource identifies how a Grant was issued.
+type GrantSource string
+
+const (
+	GrantRole     GrantSource = "role"
+	GrantDirect   GrantSource = "direct"
+	GrantPlatform GrantSource = "platform"
+)
+
+// Grant attaches a role or direct rule set to a principal within a validity
+// window and optional organizational scopes.
+type Grant struct {
+	ID          string            `json:"id"`
+	Tenant      string            `json:"tenant,omitempty"`
+	Source      GrantSource       `json:"source"`
+	Role        string            `json:"role,omitempty"`
+	Rules       []Rule            `json:"rules,omitempty"`
+	Scopes      []scope.Ref       `json:"scopes,omitempty"`
+	Inheritance scope.Inheritance `json:"inheritance,omitempty"`
+	// Platform marks an explicit cross-tenant platform grant. Only Platform
+	// grants may cross tenant boundaries in multi-tenant mode.
+	Platform  bool  `json:"platform,omitempty"`
+	NotBefore int64 `json:"not_before,omitempty"`
+	NotAfter  int64 `json:"not_after,omitempty"`
+}
+
+// Window returns the grant's validity interval.
+func (g Grant) Window() expr.Window {
+	return expr.Window{NotBefore: g.NotBefore, NotAfter: g.NotAfter}
+}
+
+// Active reports whether g is active at unix timestamp now.
+func (g Grant) Active(now int64) bool {
+	return g.Window().Active(now)
+}
+
+// RoleVersion is the active rule set of a named role.
+type RoleVersion struct {
+	Role    string `json:"role"`
+	Version int64  `json:"version"`
+	Rules   []Rule `json:"rules"`
+}
+
+// PrincipalStatus indicates whether an account is active, disabled, or deleted.
+type PrincipalStatus uint8
+
+const (
+	StatusActive PrincipalStatus = iota
+	StatusDisabled
+	StatusDeleted
+)
+
+// PrincipalRecord is the identity state loaded for a subject during snapshot capture.
+type PrincipalRecord struct {
+	ID         string
+	Tenant     string
+	Status     PrincipalStatus
+	Groups     []string
+	Attrs      map[string]string
+	BreakGlass bool // e.g. local root: bypasses policy rules (still audited)
+}
+
+// Attenuation is a generic capability-narrowing layer (such as an API token
+// scope, OAuth scope, or subtask delegation) intersected with Allow decisions.
+// An Attenuation can ONLY narrow permissions; it can never grant new ones or
+// override an explicit Deny.
+type Attenuation struct {
+	Name    string           `json:"name,omitempty"`
+	Actions []string         `json:"actions,omitempty"` // empty = all actions allowed by grant
+	When    []expr.Cond      `json:"when,omitempty"`    // all must hold
+	Fields  *schema.FieldSet `json:"fields,omitempty"`  // nil = unrestricted; non-nil = intersect
+}
+
+// AllowsAction reports whether a permits action (respecting explicitOnly).
+func (a Attenuation) AllowsAction(action string, explicitOnly bool) bool {
+	if len(a.Actions) == 0 {
+		return true
+	}
+	for _, pat := range a.Actions {
+		if schema.MatchPattern(pat, action, explicitOnly) {
+			return true
+		}
+	}
+	return false
+}
