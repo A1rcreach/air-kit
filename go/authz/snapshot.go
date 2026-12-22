@@ -34,6 +34,7 @@ type Snapshot struct {
 	internalActions  map[string]struct{}
 	subject          Subject
 	roles            []string
+	grantIDs         []string
 	memberships      []scope.Membership
 	subjectScopeRefs []string
 	revision         int64
@@ -83,6 +84,32 @@ func (s *Snapshot) NextTransitionAt() int64 {
 		return 0
 	}
 	return s.nextTransitionAt
+}
+
+// BreakGlass reports whether the snapshot's subject is a break-glass principal.
+func (s *Snapshot) BreakGlass() bool {
+	return s != nil && s.subject.BreakGlass
+}
+
+// Refusal reports whether snapshot capture failed (for example because the
+// principal is disabled, deleted, missing a tenant, or the store errored) and
+// returns the refusal Decision without requiring a Decide call.
+func (s *Snapshot) Refusal() (Decision, bool) {
+	if s == nil {
+		return Decision{Reason: audit.ReasonAuthzUnavailable, Detail: "nil snapshot"}, true
+	}
+	if s.refused != nil {
+		return *s.refused, true
+	}
+	return Decision{}, false
+}
+
+// GrantIDs returns a copy of the active grant IDs captured in this snapshot.
+func (s *Snapshot) GrantIDs() []string {
+	if s == nil || len(s.grantIDs) == 0 {
+		return nil
+	}
+	return slices.Clone(s.grantIDs)
 }
 
 // Decide evaluates req against this immutable snapshot with zero trace allocations.
@@ -324,12 +351,34 @@ func (s *Snapshot) evaluate(ctx context.Context, req Request, rec *audit.Recorde
 		}
 	}
 
-	allowed, grantID, ruleIdx, fields := s.matchAllow(
+	allowed, grantID, ruleIdx, fields := s.matchAllowForAction(
 		req.Action, meta.ExplicitOnly,
-		itemAction, itemExplicitOnly,
 		crossTenant, collection, resourcePaths, evalCtx, rec,
 	)
 	reason := audit.ReasonAllowed
+
+	// Collection opening via ItemAction: only when the collection action itself
+	// had no matching allow rule. Check collection-level deny on itemAction first
+	// so an explicit deny on the item action cannot be bypassed, and open the
+	// collection with AllFields (item fields are enforced per item).
+	if !allowed && collection && itemAction != "" && itemAction != req.Action {
+		if denied, dGrantID, dRuleIdx := s.matchDeny(itemAction, itemExplicitOnly, crossTenant, collection, resourcePaths, evalCtx, rec); denied {
+			base.Reason = audit.ReasonExplicitDeny
+			base.GrantID = dGrantID
+			base.RuleIndex = dRuleIdx
+			base.Detail = "explicit deny rule matched on item action"
+			return base
+		}
+		if itemOK, iGrantID, iRuleIdx, _ := s.matchAllowForAction(
+			itemAction, itemExplicitOnly,
+			crossTenant, collection, resourcePaths, evalCtx, rec,
+		); itemOK {
+			allowed = true
+			grantID = iGrantID
+			ruleIdx = iRuleIdx
+			fields = schema.AllFields()
+		}
+	}
 
 	// 12. Pass 3: AllowedRelations fallback (only within same tenant, non-collection, after Deny check).
 	if !allowed && !crossTenant && !collection && len(meta.AllowedRelations) > 0 {
@@ -431,11 +480,9 @@ func (s *Snapshot) matchDeny(
 	return false, "", 0
 }
 
-func (s *Snapshot) matchAllow(
+func (s *Snapshot) matchAllowForAction(
 	action string,
 	explicitOnly bool,
-	itemAction string,
-	itemExplicitOnly bool,
 	crossTenant bool,
 	collection bool,
 	resourcePaths []scope.Path,
@@ -489,12 +536,6 @@ func (s *Snapshot) matchAllow(
 	visit(s.exactAllow[action], action, explicitOnly, false)
 	if !explicitOnly {
 		visit(s.wildcardAllow, action, explicitOnly, true)
-	}
-	if collection && itemAction != "" && itemAction != action {
-		visit(s.exactAllow[itemAction], itemAction, itemExplicitOnly, false)
-		if !itemExplicitOnly {
-			visit(s.wildcardAllow, itemAction, itemExplicitOnly, true)
-		}
 	}
 	return allowed, firstGrantID, firstRuleIdx, fields
 }

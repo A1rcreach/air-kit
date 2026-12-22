@@ -565,3 +565,119 @@ func TestConcurrencySafety(t *testing.T) {
 	}
 	wg.Wait()
 }
+
+func TestCollectionItemActionDenyAndFields(t *testing.T) {
+	reg := schema.NewRegistry()
+	reg.MustRegisterAction(schema.ActionMeta{Name: "svc.list", Mode: schema.ModeAuthorized, Collection: true, ItemAction: "svc.show", DeclaredFields: []string{"items"}})
+	reg.MustRegisterAction(schema.ActionMeta{Name: "svc.show", Mode: schema.ModeAuthorized, DeclaredFields: []string{"name", "state"}})
+	store := authztest.NewMemoryStore()
+	store.SetPrincipal(spi.PrincipalRecord{ID: "alice", Status: spi.StatusActive})
+	store.SetPrincipal(spi.PrincipalRecord{ID: "bob", Status: spi.StatusActive})
+	store.AddGrant("", "alice", spi.Grant{
+		ID:     "g-alice-show",
+		Source: spi.GrantDirect,
+		Rules: []spi.Rule{
+			{Effect: spi.EffectAllow, Actions: []string{"svc.show"}, Fields: []string{"name"}},
+		},
+	})
+	store.AddGrant("", "bob", spi.Grant{
+		ID:     "g-bob-show",
+		Source: spi.GrantDirect,
+		Rules: []spi.Rule{
+			{Effect: spi.EffectAllow, Actions: []string{"svc.show"}},
+			{Effect: spi.EffectDeny, Actions: []string{"svc.show"}, When: []expr.Cond{expr.Eq("context.via", "web")}},
+		},
+	})
+
+	eng, err := authz.New(authz.WithRegistry(reg), authz.WithTransactor(store))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+
+	// Alice has svc.show with narrowed fields ["name"]; opening svc.list via ItemAction
+	// must grant AllFields for the collection wrapper itself, not ["name"].
+	dec := eng.Decide(ctx, authz.Subject{ID: "alice"}, authz.Request{Action: "svc.list", Collection: true})
+	if !dec.Allowed || !dec.Fields.All {
+		t.Fatalf("expected collection opened with AllFields, got %+v", dec)
+	}
+
+	// Bob has a collection-level deny on svc.show when context.via == "web":
+	// opening svc.list via ItemAction must honor the explicit deny.
+	decBobWeb := eng.Decide(ctx, authz.Subject{ID: "bob"}, authz.Request{
+		Action:     "svc.list",
+		Collection: true,
+		Context:    authz.Context{Via: "web"},
+	})
+	if decBobWeb.Allowed || decBobWeb.Reason != audit.ReasonExplicitDeny {
+		t.Fatalf("expected explicit deny from itemAction, got %+v", decBobWeb)
+	}
+	// Over cli, Bob's deny does not match so svc.list opens.
+	decBobCLI := eng.Decide(ctx, authz.Subject{ID: "bob"}, authz.Request{
+		Action:     "svc.list",
+		Collection: true,
+		Context:    authz.Context{Via: "cli"},
+	})
+	if !decBobCLI.Allowed || !decBobCLI.Fields.All {
+		t.Fatalf("expected bob cli collection open, got %+v", decBobCLI)
+	}
+}
+
+func TestEngineRevisionAndSnapshotAccessors(t *testing.T) {
+	reg := schema.NewRegistry()
+	reg.MustRegisterAction(schema.ActionMeta{Name: "svc.show", Mode: schema.ModeAuthorized})
+	store := authztest.NewMemoryStore()
+	store.SetPrincipal(spi.PrincipalRecord{ID: "root", Status: spi.StatusActive, BreakGlass: true})
+	store.SetPrincipal(spi.PrincipalRecord{ID: "disabled", Status: spi.StatusDisabled})
+	store.SetPrincipal(spi.PrincipalRecord{ID: "alice", Status: spi.StatusActive})
+	store.AddGrant("", "alice", spi.Grant{ID: "g-1", Source: spi.GrantDirect, Rules: []spi.Rule{{Effect: spi.EffectAllow, Actions: []string{"svc.show"}}}})
+	revBefore, _ := store.Revision(context.Background(), "")
+	store.BumpRevision("")
+	_ = revBefore
+
+	eng, err := authz.New(authz.WithRegistry(reg), authz.WithTransactor(store))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+
+	rev, err := eng.Revision(ctx, "")
+	if err != nil || rev != revBefore+1 {
+		t.Fatalf("Revision() = (%d, %v), want (42, nil)", rev, err)
+	}
+
+	rootSnap := eng.Snapshot(ctx, authz.Subject{ID: "root"})
+	if !rootSnap.BreakGlass() {
+		t.Fatal("expected rootSnap.BreakGlass() == true")
+	}
+	if _, refused := rootSnap.Refusal(); refused {
+		t.Fatal("expected rootSnap.Refusal() == false")
+	}
+
+	disSnap := eng.Snapshot(ctx, authz.Subject{ID: "disabled"})
+	if dec, refused := disSnap.Refusal(); !refused || dec.Reason != audit.ReasonAccountDisabled {
+		t.Fatalf("expected disabled refusal, got (%+v, %v)", dec, refused)
+	}
+
+	aliceSnap := eng.Snapshot(ctx, authz.Subject{ID: "alice"})
+	if ids := aliceSnap.GrantIDs(); len(ids) != 1 || ids[0] != "g-1" {
+		t.Fatalf("GrantIDs() = %v, want [g-1]", ids)
+	}
+
+	var nilSnap *authz.Snapshot
+	if nilSnap.BreakGlass() || nilSnap.GrantIDs() != nil {
+		t.Fatal("nil snapshot accessors should return zero values")
+	}
+	if dec, refused := nilSnap.Refusal(); !refused || dec.Reason != audit.ReasonAuthzUnavailable {
+		t.Fatalf("nil snapshot Refusal() = (%+v, %v)", dec, refused)
+	}
+
+	// Multi-tenant Revision requires explicit tenant.
+	mtEng, err := authz.New(authz.WithMultiTenant(), authz.WithRegistry(reg), authz.WithTransactor(store))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := mtEng.Revision(ctx, ""); err == nil {
+		t.Fatal("expected error for empty tenant in multi-tenant mode")
+	}
+}

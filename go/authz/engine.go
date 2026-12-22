@@ -104,6 +104,16 @@ func (e *Engine) readView(ctx context.Context, fn func(spi.ReadView) error) erro
 	})
 }
 
+// Revision returns the current monotonically increasing authorization revision
+// for tenant (empty tenant normalizes to DefaultTenant in SingleTenant mode).
+func (e *Engine) Revision(ctx context.Context, tenant string) (int64, error) {
+	t, ok := e.normalizeTenant(tenant)
+	if !ok {
+		return 0, fmt.Errorf("authz: tenant is required in multi-tenant mode")
+	}
+	return e.revision(ctx, t)
+}
+
 func (e *Engine) revision(ctx context.Context, tenant string) (int64, error) {
 	var rev int64
 	err := e.readView(ctx, func(v spi.ReadView) error {
@@ -417,12 +427,20 @@ func (e *Engine) loadSnapshotInView(
 		}
 	}
 
+	grantIDs := make([]string, 0, len(materialized))
+	for _, g := range materialized {
+		if g.ID != "" {
+			grantIDs = append(grantIDs, g.ID)
+		}
+	}
+
 	snap := &Snapshot{
 		caller:           caller,
 		tenant:           tenant,
 		tenantMode:       e.tenantMode,
 		subject:          subj,
 		roles:            activeRoles,
+		grantIDs:         grantIDs,
 		memberships:      memberships,
 		subjectScopeRefs: subjectScopeRefs,
 		revision:         rev,
