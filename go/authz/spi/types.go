@@ -104,6 +104,8 @@ type PrincipalRecord struct {
 	Status     PrincipalStatus
 	Groups     []string
 	Attrs      map[string]string
+	IntAttrs   map[string]int64
+	BoolAttrs  map[string]bool
 	BreakGlass bool // e.g. local root: bypasses policy rules (still audited)
 }
 

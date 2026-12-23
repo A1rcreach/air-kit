@@ -86,13 +86,9 @@ func FlattenConj(conds []Cond) []Cond {
 }
 
 // CondCovers reports whether held conditions logically subsume want conditions
-// (i.e. whenever want holds, held also holds), optionally taking the caller's
-// channel via into account for context.via constraints.
-func CondCovers(held, want []Cond, via string) bool {
+// (i.e. whenever want holds, held also holds across all possible request contexts).
+func CondCovers(held, want []Cond) bool {
 	hp := BuildProfile(FlattenConj(held))
-	if !hp.AllowsVia(via) {
-		return false
-	}
 	wp := BuildProfile(FlattenConj(want))
 	return hp.Covers(wp, "")
 }
@@ -100,7 +96,7 @@ func CondCovers(held, want []Cond, via string) bool {
 // SingleAxisUnionCovers reports whether multiple held condition sets jointly
 // cover a finite string In(...) constraint on a single attribute axis while
 // agreeing on all other constraints.
-func SingleAxisUnionCovers(heldSets [][]Cond, want []Cond, via string) bool {
+func SingleAxisUnionCovers(heldSets [][]Cond, want []Cond) bool {
 	wp := BuildProfile(FlattenConj(want))
 	for ref, wd := range wp.str {
 		if len(wd.values) <= 1 || wd.open {
@@ -109,7 +105,7 @@ func SingleAxisUnionCovers(heldSets [][]Cond, want []Cond, via string) bool {
 		covered := make(map[string]bool, len(wd.values))
 		for _, held := range heldSets {
 			hp := BuildProfile(FlattenConj(held))
-			if !hp.AllowsVia(via) || !hp.Covers(wp, ref) {
+			if !hp.Covers(wp, ref) {
 				continue
 			}
 			hd, ok := hp.str[ref]
@@ -135,14 +131,11 @@ func SingleAxisUnionCovers(heldSets [][]Cond, want []Cond, via string) bool {
 }
 
 // CondsDisjoint reports whether two conjunctive condition sets are provably
-// mutually exclusive (cannot simultaneously hold). Fail-closed: returns false
-// whenever disjointness cannot be statically proven.
-func CondsDisjoint(a, b []Cond, via string) bool {
+// mutually exclusive (cannot simultaneously hold in any request context).
+// Fail-closed: returns false whenever disjointness cannot be statically proven.
+func CondsDisjoint(a, b []Cond) bool {
 	pa := BuildProfile(FlattenConj(a))
 	pb := BuildProfile(FlattenConj(b))
-	if via != "" && (!pa.AllowsVia(via) || !pb.AllowsVia(via)) {
-		return true
-	}
 	for ref, da := range pa.str {
 		if db, ok := pb.str[ref]; ok && da.disjoint(db) {
 			return true
@@ -150,6 +143,11 @@ func CondsDisjoint(a, b []Cond, via string) bool {
 	}
 	for ref, da := range pa.ints {
 		if db, ok := pb.ints[ref]; ok && da.disjoint(db) {
+			return true
+		}
+	}
+	for ref, da := range pa.bools {
+		if db, ok := pb.bools[ref]; ok && da.disjoint(db) {
 			return true
 		}
 	}
@@ -334,11 +332,30 @@ func (d intDomain) disjoint(other intDomain) bool {
 	return false
 }
 
+// boolDomain is a bitmask of permitted boolean values:
+// bit 0 (1) = false, bit 1 (2) = true, 3 = both, 0 = unsatisfiable.
+type boolDomain uint8
+
+const (
+	boolFalse boolDomain = 1 << 0
+	boolTrue  boolDomain = 1 << 1
+	boolBoth  boolDomain = boolFalse | boolTrue
+)
+
+func (d boolDomain) covers(want boolDomain) bool {
+	return want & ^d == 0
+}
+
+func (d boolDomain) disjoint(other boolDomain) bool {
+	return d&other == 0
+}
+
 // Profile is a polynomial-time summary of a conjunctive condition set used for
 // static coverage and disjointness proofs.
 type Profile struct {
 	str   map[string]strDomain
 	ints  map[string]intDomain
+	bools map[string]boolDomain
 	atoms map[string]bool
 	negs  map[string]bool
 	raw   map[string]bool // non-domain atoms that must match identically
@@ -349,6 +366,7 @@ func BuildProfile(conj []Cond) Profile {
 	p := Profile{
 		str:   make(map[string]strDomain),
 		ints:  make(map[string]intDomain),
+		bools: make(map[string]boolDomain),
 		atoms: make(map[string]bool),
 		negs:  make(map[string]bool),
 		raw:   make(map[string]bool),
@@ -431,34 +449,33 @@ func BuildProfile(conj []Cond) Profile {
 				d.max, d.hasMax = minBound(d.hasMax, d.max, n-1), true
 			}
 			p.ints[ref] = d
+		case c.Eq != nil && c.Eq.Left.isRef() && c.Eq.Right.Bool != nil:
+			ref := c.Eq.Left.Ref
+			mask := boolFalse
+			if *c.Eq.Right.Bool {
+				mask = boolTrue
+			}
+			cur, ok := p.bools[ref]
+			if !ok {
+				cur = boolBoth
+			}
+			p.bools[ref] = cur & mask
+		case c.Ne != nil && c.Ne.Left.isRef() && c.Ne.Right.Bool != nil:
+			ref := c.Ne.Left.Ref
+			mask := boolTrue
+			if *c.Ne.Right.Bool {
+				mask = boolFalse
+			}
+			cur, ok := p.bools[ref]
+			if !ok {
+				cur = boolBoth
+			}
+			p.bools[ref] = cur & mask
 		default:
 			p.raw[k] = true
 		}
 	}
 	return p
-}
-
-// AllowsVia reports whether a held profile's context.via constraint permits via.
-func (p Profile) AllowsVia(via string) bool {
-	if via == "" {
-		return true
-	}
-	d, ok := p.str["context.via"]
-	if !ok {
-		return true
-	}
-	if !d.open && !slices.Contains(d.values, via) {
-		return false
-	}
-	if slices.Contains(d.notVals, via) {
-		return false
-	}
-	for _, pfx := range d.prefixes {
-		if !strings.HasPrefix(via, pfx) {
-			return false
-		}
-	}
-	return true
 }
 
 // Covers reports whether held profile p implies want, optionally skipping one
@@ -478,6 +495,15 @@ func (p Profile) Covers(want Profile, skipRef string) bool {
 	}
 	for ref, hd := range p.ints {
 		wd, ok := want.ints[ref]
+		if !ok {
+			return false
+		}
+		if !hd.covers(wd) {
+			return false
+		}
+	}
+	for ref, hd := range p.bools {
+		wd, ok := want.bools[ref]
 		if !ok {
 			return false
 		}

@@ -119,11 +119,11 @@ func TestWindowAndConditionCoversAndDisjoint(t *testing.T) {
 	// Prefix & In coverage.
 	held := []expr.Cond{expr.Attr("resource.name").HasPrefix("svc-")}
 	want := []expr.Cond{expr.Attr("resource.name").In("svc-a", "svc-b")}
-	if !expr.CondCovers(held, want, "") {
+	if !expr.CondCovers(held, want) {
 		t.Fatal("prefix svc- must cover in(svc-a, svc-b)")
 	}
 	badWant := []expr.Cond{expr.Attr("resource.name").In("svc-a", "db-1")}
-	if expr.CondCovers(held, badWant, "") {
+	if expr.CondCovers(held, badWant) {
 		t.Fatal("prefix svc- must NOT cover db-1")
 	}
 
@@ -133,37 +133,21 @@ func TestWindowAndConditionCoversAndDisjoint(t *testing.T) {
 		{expr.Attr("resource.env").Eq("staging")},
 	}
 	wantUnion := []expr.Cond{expr.Attr("resource.env").In("dev", "staging")}
-	if !expr.SingleAxisUnionCovers(heldSets, wantUnion, "") {
+	if !expr.SingleAxisUnionCovers(heldSets, wantUnion) {
 		t.Fatal("union of dev and staging must cover in(dev, staging)")
 	}
 	wantExtra := []expr.Cond{expr.Attr("resource.env").In("dev", "staging", "prod")}
-	if expr.SingleAxisUnionCovers(heldSets, wantExtra, "") {
+	if expr.SingleAxisUnionCovers(heldSets, wantExtra) {
 		t.Fatal("union of dev and staging must NOT cover prod")
 	}
 
 	// Disjointness.
 	denyCond := []expr.Cond{expr.Attr("resource.env").Eq("prod")}
 	allowDev := []expr.Cond{expr.Attr("resource.env").Eq("dev")}
-	if !expr.CondsDisjoint(denyCond, allowDev, "") {
+	if !expr.CondsDisjoint(denyCond, allowDev) {
 		t.Fatal("env=prod and env=dev must be disjoint")
 	}
-	if expr.CondsDisjoint(denyCond, wantExtra, "") {
+	if expr.CondsDisjoint(denyCond, wantExtra) {
 		t.Fatal("env=prod and env in (dev,staging,prod) are NOT disjoint")
-	}
-}
-
-func TestRuleDiff(t *testing.T) {
-	have := []expr.RuleItem{
-		{Effect: "allow", Actions: []string{"doc.read", "doc.write"}},
-	}
-	want := []expr.RuleItem{
-		{Effect: "allow", Actions: []string{"doc.read", "doc.delete"}},
-	}
-	added, removed := expr.Diff(have, want)
-	if len(added) != 1 || len(added[0].Actions) != 1 || added[0].Actions[0] != "doc.delete" {
-		t.Fatalf("unexpected added: %+v", added)
-	}
-	if len(removed) != 1 || len(removed[0].Actions) != 1 || removed[0].Actions[0] != "doc.write" {
-		t.Fatalf("unexpected removed: %+v", removed)
 	}
 }

@@ -53,6 +53,8 @@ func (s *MemoryStore) SetPrincipal(rec spi.PrincipalRecord) *MemoryStore {
 	rec.Tenant = t
 	rec.Groups = slices.Clone(rec.Groups)
 	rec.Attrs = maps.Clone(rec.Attrs)
+	rec.IntAttrs = maps.Clone(rec.IntAttrs)
+	rec.BoolAttrs = maps.Clone(rec.BoolAttrs)
 	if s.principals[t] == nil {
 		s.principals[t] = make(map[string]spi.PrincipalRecord)
 	}

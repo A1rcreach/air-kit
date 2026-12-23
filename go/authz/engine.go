@@ -236,6 +236,8 @@ func (e *Engine) loadSnapshotInView(
 		Tenant:       tenant,
 		Groups:       slices.Clone(caller.Groups),
 		Attrs:        maps.Clone(caller.Attrs),
+		IntAttrs:     maps.Clone(caller.IntAttrs),
+		BoolAttrs:    maps.Clone(caller.BoolAttrs),
 		BreakGlass:   caller.BreakGlass,
 		Attenuations: slices.Clone(caller.Attenuations),
 	}
@@ -316,6 +318,26 @@ func (e *Engine) loadSnapshotInView(
 			for k, v := range rec.Attrs {
 				if _, exists := subj.Attrs[k]; !exists {
 					subj.Attrs[k] = v
+				}
+			}
+		}
+		if len(rec.IntAttrs) > 0 {
+			if subj.IntAttrs == nil {
+				subj.IntAttrs = make(map[string]int64, len(rec.IntAttrs))
+			}
+			for k, v := range rec.IntAttrs {
+				if _, exists := subj.IntAttrs[k]; !exists {
+					subj.IntAttrs[k] = v
+				}
+			}
+		}
+		if len(rec.BoolAttrs) > 0 {
+			if subj.BoolAttrs == nil {
+				subj.BoolAttrs = make(map[string]bool, len(rec.BoolAttrs))
+			}
+			for k, v := range rec.BoolAttrs {
+				if _, exists := subj.BoolAttrs[k]; !exists {
+					subj.BoolAttrs[k] = v
 				}
 			}
 		}
@@ -469,13 +491,15 @@ func (e *Engine) Explain(ctx context.Context, caller Subject, req Request) (Deci
 // StillValid checks whether a previously allowed Snapshot remains valid for a
 // long-lived stream or session.
 //
-// O(1) Fast Path: when now < snap.NextTransitionAt() (or NextTransitionAt == 0)
-// and the tenant's authorization revision has not changed, StillValid returns
-// (true, snap, allowedDecision) immediately WITHOUT reloading principals,
-// grants, role versions, or org memberships.
+// O(1) Fast Path: when a revision source (Transactor or RevisionStore) is
+// configured, now < snap.NextTransitionAt() (or NextTransitionAt == 0), and
+// the tenant's authorization revision has not changed, StillValid re-evaluates
+// req directly on snap WITHOUT reloading principals, grants, role versions, or
+// org memberships.
 //
-// Only when the revision changes or a grant time-window boundary is crossed
-// does StillValid rebuild the Snapshot and re-evaluate req.
+// When no revision source is configured, or when the revision changes or a
+// grant time-window boundary is crossed, StillValid fails closed by rebuilding
+// the Snapshot and re-evaluating req.
 func (e *Engine) StillValid(ctx context.Context, snap *Snapshot, req Request) (bool, *Snapshot, Decision) {
 	if snap == nil {
 		return false, nil, Decision{Reason: audit.ReasonAuthzUnavailable, Detail: "nil snapshot"}
@@ -490,7 +514,7 @@ func (e *Engine) StillValid(ctx context.Context, snap *Snapshot, req Request) (b
 
 	now := e.now()
 	withinWindow := snap.nextTransitionAt == 0 || now < snap.nextTransitionAt
-	if withinWindow {
+	if withinWindow && e.hasRevisionSource() {
 		rev, err := e.revision(ctx, snap.tenant)
 		if err == nil && rev == snap.revision {
 			reqCopy := req
@@ -505,6 +529,10 @@ func (e *Engine) StillValid(ctx context.Context, snap *Snapshot, req Request) (b
 	fresh := e.Snapshot(ctx, snap.caller)
 	dec := fresh.Decide(ctx, req)
 	return dec.Allowed, fresh, dec
+}
+
+func (e *Engine) hasRevisionSource() bool {
+	return e.transactor != nil || e.revisions != nil
 }
 
 // compositeReadView adapts standalone SPI implementations into spi.ReadView

@@ -3,7 +3,6 @@ package expr_test
 import (
 	"encoding/json"
 	"math"
-	"slices"
 	"testing"
 
 	"github.com/A1rcreach/air-kit/go/authz/expr"
@@ -244,16 +243,16 @@ func TestWindowAlgebraAndOverflowGuards(t *testing.T) {
 	gtMax := []expr.Cond{expr.Gt("context.now", math.MaxInt64)}
 	ltMin := []expr.Cond{expr.Lt("context.now", math.MinInt64)}
 	normal := []expr.Cond{expr.Ge("context.now", 0), expr.Le("context.now", 100)}
-	if expr.CondCovers(gtMax, normal, "") {
+	if expr.CondCovers(gtMax, normal) {
 		t.Fatal("Gt(MaxInt64) must NOT cover [0, 100]")
 	}
-	if expr.CondCovers(ltMin, normal, "") {
+	if expr.CondCovers(ltMin, normal) {
 		t.Fatal("Lt(MinInt64) must NOT cover [0, 100]")
 	}
-	if !expr.CondsDisjoint(gtMax, normal, "") {
+	if !expr.CondsDisjoint(gtMax, normal) {
 		t.Fatal("unsatisfiable Gt(MaxInt64) must be disjoint from [0, 100]")
 	}
-	if !expr.CondsDisjoint(ltMin, normal, "") {
+	if !expr.CondsDisjoint(ltMin, normal) {
 		t.Fatal("unsatisfiable Lt(MinInt64) must be disjoint from [0, 100]")
 	}
 }
@@ -262,25 +261,31 @@ func TestCoversDisjointOpaqueAndDiff(t *testing.T) {
 	heldPfx := []expr.Cond{expr.Prefix("resource.name", "svc-"), expr.Ne("resource.name", "svc-root")}
 	wantExact := []expr.Cond{expr.In("resource.name", "svc-api", "svc-web")}
 	wantBad := []expr.Cond{expr.In("resource.name", "svc-api", "svc-root")}
-	if !expr.CondCovers(heldPfx, wantExact, "") {
+	if !expr.CondCovers(heldPfx, wantExact) {
 		t.Fatal("prefix+ne should cover matching finite set")
 	}
-	if expr.CondCovers(heldPfx, wantBad, "") {
+	if expr.CondCovers(heldPfx, wantBad) {
 		t.Fatal("prefix+ne must NOT cover excluded value svc-root")
 	}
-	if !expr.CondsDisjoint([]expr.Cond{expr.Eq("resource.env", "prod")}, []expr.Cond{expr.Ne("resource.env", "prod")}, "") {
+	if !expr.CondsDisjoint([]expr.Cond{expr.Eq("resource.env", "prod")}, []expr.Cond{expr.Ne("resource.env", "prod")}) {
 		t.Fatal("Eq(prod) and Ne(prod) must be disjoint")
 	}
-	if !expr.CondsDisjoint([]expr.Cond{expr.Gt("context.now", 200)}, []expr.Cond{expr.Le("context.now", 100)}, "") {
+	if !expr.CondsDisjoint([]expr.Cond{expr.Gt("context.now", 200)}, []expr.Cond{expr.Le("context.now", 100)}) {
 		t.Fatal("Gt(200) and Le(100) must be disjoint")
 	}
-	if !expr.CondsDisjoint([]expr.Cond{expr.Exists("resource.a")}, []expr.Cond{expr.Not(expr.Exists("resource.a"))}, "") {
+	if !expr.CondsDisjoint([]expr.Cond{expr.Exists("resource.a")}, []expr.Cond{expr.Not(expr.Exists("resource.a"))}) {
 		t.Fatal("A and Not(A) must be disjoint")
 	}
 
-	viaOnlyAPI := []expr.Cond{expr.Eq("context.via", "api")}
-	if expr.CondCovers(viaOnlyAPI, []expr.Cond{expr.Eq("context.via", "api")}, "cli") {
-		t.Fatal("CondCovers must fail when caller via=cli is not allowed by held context.via=api")
+	// Pure static CondCovers & CondsDisjoint on boolean domains.
+	if !expr.CondCovers([]expr.Cond{expr.BoolAttr("subject.mfa").Eq(true)}, []expr.Cond{expr.BoolAttr("subject.mfa").Ne(false)}) {
+		t.Fatal("EqBool(true) must cover NeBool(false)")
+	}
+	if !expr.CondsDisjoint([]expr.Cond{expr.BoolAttr("subject.mfa").Eq(true)}, []expr.Cond{expr.BoolAttr("subject.mfa").Eq(false)}) {
+		t.Fatal("EqBool(true) and EqBool(false) must be disjoint")
+	}
+	if expr.CondsDisjoint([]expr.Cond{expr.Eq("context.channel", "https")}, nil) {
+		t.Fatal("context.channel == https and unrestricted want must NOT be disjoint")
 	}
 
 	nestedOpaque := []expr.Cond{expr.All(expr.Any(expr.Not(expr.Prefix("context.node", "n-"))))}
@@ -296,19 +301,7 @@ func TestCoversDisjointOpaqueAndDiff(t *testing.T) {
 	if expr.Key(c1) != expr.Key(c2) {
 		t.Fatal("Canonical Key must be order-independent for All")
 	}
-	have := []expr.RuleItem{
-		{Effect: "allow", Actions: []string{"doc.read", "doc.list"}, When: []expr.Cond{c1}, Fields: []string{"b", "a"}},
-	}
-	want := []expr.RuleItem{
-		{Effect: "allow", Actions: []string{"doc.list", "doc.write"}, When: []expr.Cond{c2}, Fields: []string{"a", "b"}},
-	}
-	added, removed := expr.Diff(have, want)
-	if len(added) != 1 || !slices.Equal(added[0].Actions, []string{"doc.write"}) {
-		t.Fatalf("unexpected Diff added: %+v", added)
-	}
-	if len(removed) != 1 || !slices.Equal(removed[0].Actions, []string{"doc.read"}) {
-		t.Fatalf("unexpected Diff removed: %+v", removed)
-	}
+
 }
 
 func FuzzCondJSONAndEval(f *testing.F) {
@@ -353,8 +346,8 @@ func FuzzCondJSONAndEval(f *testing.F) {
 		if expr.Key(canon) != expr.Key(expr.Canonical(canon)) {
 			t.Fatal("Canonical must be idempotent")
 		}
-		_ = expr.CondCovers([]expr.Cond{c}, []expr.Cond{c}, "")
-		_ = expr.CondsDisjoint([]expr.Cond{c}, []expr.Cond{c}, "")
+		_ = expr.CondCovers([]expr.Cond{c}, []expr.Cond{c})
+		_ = expr.CondsDisjoint([]expr.Cond{c}, []expr.Cond{c})
 	})
 }
 
@@ -369,27 +362,27 @@ func TestCoversProfilesAndStringIntDomainsExhaustive(t *testing.T) {
 	held := []expr.Cond{expr.In("resource.env", "dev", "staging", "prod"), expr.In("resource.env", "staging", "prod")}
 	wantOK := []expr.Cond{expr.Eq("resource.env", "prod")}
 	wantBad := []expr.Cond{expr.Eq("resource.env", "dev")}
-	if !expr.CondCovers(held, wantOK, "") || expr.CondCovers(held, wantBad, "") {
+	if !expr.CondCovers(held, wantOK) || expr.CondCovers(held, wantBad) {
 		t.Fatal("intersected In coverage failed")
 	}
 
 	// strDomain open-vs-open prefix & notVals coverage and open-vs-closed disjointness.
-	if !expr.CondCovers([]expr.Cond{expr.Prefix("resource.name", "svc-")}, []expr.Cond{expr.Prefix("resource.name", "svc-api-")}, "") {
+	if !expr.CondCovers([]expr.Cond{expr.Prefix("resource.name", "svc-")}, []expr.Cond{expr.Prefix("resource.name", "svc-api-")}) {
 		t.Fatal("shorter prefix must cover longer prefix")
 	}
-	if expr.CondCovers([]expr.Cond{expr.Prefix("resource.name", "svc-api-")}, []expr.Cond{expr.Prefix("resource.name", "svc-")}, "") {
+	if expr.CondCovers([]expr.Cond{expr.Prefix("resource.name", "svc-api-")}, []expr.Cond{expr.Prefix("resource.name", "svc-")}) {
 		t.Fatal("longer prefix must not cover shorter prefix")
 	}
-	if !expr.CondCovers([]expr.Cond{expr.Ne("resource.env", "prod")}, []expr.Cond{expr.Ne("resource.env", "prod")}, "") {
+	if !expr.CondCovers([]expr.Cond{expr.Ne("resource.env", "prod")}, []expr.Cond{expr.Ne("resource.env", "prod")}) {
 		t.Fatal("open Ne must cover identical open Ne")
 	}
-	if expr.CondCovers([]expr.Cond{expr.Ne("resource.env", "prod")}, []expr.Cond{expr.Prefix("resource.env", "p")}, "") {
+	if expr.CondCovers([]expr.Cond{expr.Ne("resource.env", "prod")}, []expr.Cond{expr.Prefix("resource.env", "p")}) {
 		t.Fatal("open Ne must not cover open domain lacking that Ne")
 	}
-	if !expr.CondsDisjoint([]expr.Cond{expr.Prefix("resource.name", "svc-")}, []expr.Cond{expr.In("resource.name", "db-1", "db-2")}, "") {
+	if !expr.CondsDisjoint([]expr.Cond{expr.Prefix("resource.name", "svc-")}, []expr.Cond{expr.In("resource.name", "db-1", "db-2")}) {
 		t.Fatal("prefix svc- must be disjoint from {db-1, db-2}")
 	}
-	if expr.CondsDisjoint([]expr.Cond{expr.Prefix("resource.name", "svc-")}, []expr.Cond{expr.In("resource.name", "svc-1", "db-2")}, "") {
+	if expr.CondsDisjoint([]expr.Cond{expr.Prefix("resource.name", "svc-")}, []expr.Cond{expr.In("resource.name", "svc-1", "db-2")}) {
 		t.Fatal("prefix svc- is not disjoint from {svc-1, db-2}")
 	}
 
@@ -397,19 +390,19 @@ func TestCoversProfilesAndStringIntDomainsExhaustive(t *testing.T) {
 	heldInt := []expr.Cond{expr.Ge("context.now", 100), expr.Ge("context.now", 200), expr.Le("context.now", 1000), expr.Le("context.now", 800)}
 	wantIntOK := []expr.Cond{expr.Ge("context.now", 300), expr.Le("context.now", 700)}
 	wantIntWide := []expr.Cond{expr.Ge("context.now", 150), expr.Le("context.now", 700)}
-	if !expr.CondCovers(heldInt, wantIntOK, "") || expr.CondCovers(heldInt, wantIntWide, "") {
+	if !expr.CondCovers(heldInt, wantIntOK) || expr.CondCovers(heldInt, wantIntWide) {
 		t.Fatal("intDomain coverage failed")
 	}
-	if !expr.CondsDisjoint([]expr.Cond{expr.Le("context.now", 100)}, []expr.Cond{expr.Ge("context.now", 200)}, "") {
+	if !expr.CondsDisjoint([]expr.Cond{expr.Le("context.now", 100)}, []expr.Cond{expr.Ge("context.now", 200)}) {
 		t.Fatal("disjoint int intervals failed")
 	}
 
-	// AllowsVia with Ne and Prefix on context.via.
-	if expr.CondCovers([]expr.Cond{expr.Ne("context.via", "cli")}, []expr.Cond{expr.Ne("context.via", "cli")}, "cli") {
-		t.Fatal("AllowsVia must reject Ne(cli) when via=cli")
+	// Static context.* coverage: narrowing allowed, widening denied.
+	if !expr.CondCovers([]expr.Cond{expr.Ne("context.via", "cli")}, []expr.Cond{expr.Eq("context.via", "https")}) {
+		t.Fatal("Ne(cli) must cover Eq(https)")
 	}
-	if expr.CondCovers([]expr.Cond{expr.Prefix("context.via", "web-")}, []expr.Cond{expr.Prefix("context.via", "web-")}, "api") {
-		t.Fatal("AllowsVia must reject Prefix(web-) when via=api")
+	if expr.CondCovers([]expr.Cond{expr.Eq("context.via", "https")}, nil) {
+		t.Fatal("Eq(https) must NOT cover unconstrained want")
 	}
 
 	// HasDisallowedOpaqueOp for Lt/Gt/Le/Ge.

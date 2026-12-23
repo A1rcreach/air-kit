@@ -588,7 +588,7 @@ func TestOptionsCompositeViewAndHelpersCoverage(t *testing.T) {
 	dec, tr := eng.Explain(ctx, authz.Subject{ID: "alice"}, authz.Request{
 		Action:   "doc.read",
 		Resource: authz.OwnedResource("doc", "d1", "alice"),
-		Context:  authz.Context{Via: "api", Node: "n1"},
+		Context:  authz.Context{Attrs: map[string]string{"via": "api", "node": "n1"}},
 	})
 	authztest.AssertAllowed(t, dec)
 	if !tr.Allowed || len(tr.Steps) == 0 {

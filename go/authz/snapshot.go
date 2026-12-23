@@ -308,6 +308,7 @@ func (s *Snapshot) evaluate(ctx context.Context, req Request, rec *audit.Recorde
 		targetTenant:      targetTenant,
 		now:               now,
 		effectiveGroups:   effectiveGroups,
+		resourcePaths:     resourcePaths,
 		resourceScopeRefs: resourceScopeRefs,
 	}
 
@@ -654,8 +655,11 @@ type evalEnv struct {
 	targetTenant      string
 	now               int64
 	effectiveGroups   []string
+	resourcePaths     []scope.Path
 	resourceScopeRefs []string
 	curAttrs          map[string]string
+	curIntAttrs       map[string]int64
+	curBoolAttrs      map[string]bool
 }
 
 func (e *evalEnv) whenMatches(when []expr.Cond, collection bool, isDeny bool) bool {
@@ -663,6 +667,9 @@ func (e *evalEnv) whenMatches(when []expr.Cond, collection bool, isDeny bool) bo
 		return true
 	}
 	if collection {
+		e.curAttrs = nil
+		e.curIntAttrs = nil
+		e.curBoolAttrs = nil
 		for _, c := range when {
 			st := c.EvalCollectionWith(e, e.snap.evalOpts)
 			if isDeny {
@@ -680,31 +687,54 @@ func (e *evalEnv) whenMatches(when []expr.Cond, collection bool, isDeny bool) bo
 		return true
 	}
 
-	sets := e.req.Resource.AttrSets
-	if len(sets) == 0 {
+	strSets := e.req.Resource.AttrSets
+	intSets := e.req.Resource.IntAttrSets
+	boolSets := e.req.Resource.BoolAttrSets
+	n := max(len(strSets), len(intSets), len(boolSets))
+	if n == 0 {
 		e.curAttrs = nil
+		e.curIntAttrs = nil
+		e.curBoolAttrs = nil
 		return e.allHold(when)
 	}
 	if isDeny {
-		// Existential quantifier for Deny: ANY touched AttrSet matching all
+		// Existential quantifier for Deny: ANY touched state matching all
 		// conditions in when rejects the entire request.
-		for _, attrs := range sets {
-			e.curAttrs = attrs
+		for i := 0; i < n; i++ {
+			e.setCurState(i, strSets, intSets, boolSets)
 			if e.allHold(when) {
 				return true
 			}
 		}
 		return false
 	}
-	// Universal quantifier for Allow: EVERY touched AttrSet must satisfy all
+	// Universal quantifier for Allow: EVERY touched state must satisfy all
 	// conditions in when.
-	for _, attrs := range sets {
-		e.curAttrs = attrs
+	for i := 0; i < n; i++ {
+		e.setCurState(i, strSets, intSets, boolSets)
 		if !e.allHold(when) {
 			return false
 		}
 	}
 	return true
+}
+
+func (e *evalEnv) setCurState(i int, strSets []map[string]string, intSets []map[string]int64, boolSets []map[string]bool) {
+	if i < len(strSets) {
+		e.curAttrs = strSets[i]
+	} else {
+		e.curAttrs = nil
+	}
+	if i < len(intSets) {
+		e.curIntAttrs = intSets[i]
+	} else {
+		e.curIntAttrs = nil
+	}
+	if i < len(boolSets) {
+		e.curBoolAttrs = boolSets[i]
+	} else {
+		e.curBoolAttrs = nil
+	}
 }
 
 func (e *evalEnv) allHold(when []expr.Cond) bool {
@@ -729,21 +759,23 @@ func (e *evalEnv) String(ref string) (string, bool) {
 		}
 		return e.snap.tenant, true
 	case "resource.id":
+		if e.curAttrs != nil {
+			if v, ok := e.curAttrs["id"]; ok {
+				return v, true
+			}
+		}
 		if e.req.Resource.ID != "" {
 			return e.req.Resource.ID, true
 		}
-		if e.curAttrs != nil {
-			v, ok := e.curAttrs["id"]
-			return v, ok
-		}
 		return "", false
 	case "resource.type":
+		if e.curAttrs != nil {
+			if v, ok := e.curAttrs["type"]; ok {
+				return v, true
+			}
+		}
 		if e.req.Resource.Type != "" {
 			return e.req.Resource.Type, true
-		}
-		if e.curAttrs != nil {
-			v, ok := e.curAttrs["type"]
-			return v, ok
 		}
 		return "", false
 	case "resource.tenant":
@@ -752,24 +784,15 @@ func (e *evalEnv) String(ref string) (string, bool) {
 		}
 		return e.targetTenant, true
 	case "resource.owner":
+		if e.curAttrs != nil {
+			if v, ok := e.curAttrs["owner"]; ok {
+				return v, true
+			}
+		}
 		if e.req.Resource.Owner != "" {
 			return e.req.Resource.Owner, true
 		}
-		if e.curAttrs != nil {
-			v, ok := e.curAttrs["owner"]
-			return v, ok
-		}
 		return "", false
-	case "context.via":
-		if e.req.Context.Via == "" {
-			return "", false
-		}
-		return e.req.Context.Via, true
-	case "context.node":
-		if e.req.Context.Node == "" {
-			return "", false
-		}
-		return e.req.Context.Node, true
 	case "context.tenant":
 		if e.targetTenant == "" {
 			return "", false
@@ -778,8 +801,17 @@ func (e *evalEnv) String(ref string) (string, bool) {
 	}
 	if key, ok := strings.CutPrefix(ref, "subject."); ok {
 		if e.snap.subject.Attrs != nil {
-			v, exists := e.snap.subject.Attrs[key]
-			return v, exists
+			if v, exists := e.snap.subject.Attrs[key]; exists {
+				return v, true
+			}
+		}
+		for _, m := range e.snap.memberships {
+			if len(m.Attrs) == 0 || !m.AppliesTo(e.resourcePaths) {
+				continue
+			}
+			if v, exists := m.Attrs[key]; exists {
+				return v, true
+			}
 		}
 		return "", false
 	}
@@ -804,10 +836,62 @@ func (e *evalEnv) Int(ref string) (int64, bool) {
 	if ref == "context.now" {
 		return e.now, true
 	}
+	if key, ok := strings.CutPrefix(ref, "subject."); ok {
+		if e.snap.subject.IntAttrs != nil {
+			v, exists := e.snap.subject.IntAttrs[key]
+			return v, exists
+		}
+		return 0, false
+	}
+	if key, ok := strings.CutPrefix(ref, "resource."); ok {
+		if e.curIntAttrs != nil {
+			if v, exists := e.curIntAttrs[key]; exists {
+				return v, true
+			}
+		}
+		if e.req.Resource.IntAttrs != nil {
+			v, exists := e.req.Resource.IntAttrs[key]
+			return v, exists
+		}
+		return 0, false
+	}
+	if key, ok := strings.CutPrefix(ref, "context."); ok {
+		if e.req.Context.IntAttrs != nil {
+			v, exists := e.req.Context.IntAttrs[key]
+			return v, exists
+		}
+		return 0, false
+	}
 	return 0, false
 }
 
-func (e *evalEnv) Bool(_ string) (bool, bool) {
+func (e *evalEnv) Bool(ref string) (bool, bool) {
+	if key, ok := strings.CutPrefix(ref, "subject."); ok {
+		if e.snap.subject.BoolAttrs != nil {
+			v, exists := e.snap.subject.BoolAttrs[key]
+			return v, exists
+		}
+		return false, false
+	}
+	if key, ok := strings.CutPrefix(ref, "resource."); ok {
+		if e.curBoolAttrs != nil {
+			if v, exists := e.curBoolAttrs[key]; exists {
+				return v, true
+			}
+		}
+		if e.req.Resource.BoolAttrs != nil {
+			v, exists := e.req.Resource.BoolAttrs[key]
+			return v, exists
+		}
+		return false, false
+	}
+	if key, ok := strings.CutPrefix(ref, "context."); ok {
+		if e.req.Context.BoolAttrs != nil {
+			v, exists := e.req.Context.BoolAttrs[key]
+			return v, exists
+		}
+		return false, false
+	}
 	return false, false
 }
 

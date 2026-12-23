@@ -607,7 +607,7 @@ func TestCollectionItemActionDenyAndFields(t *testing.T) {
 	decBobWeb := eng.Decide(ctx, authz.Subject{ID: "bob"}, authz.Request{
 		Action:     "svc.list",
 		Collection: true,
-		Context:    authz.Context{Via: "web"},
+		Context:    authz.Context{Attrs: map[string]string{"via": "web"}},
 	})
 	if decBobWeb.Allowed || decBobWeb.Reason != audit.ReasonExplicitDeny {
 		t.Fatalf("expected explicit deny from itemAction, got %+v", decBobWeb)
@@ -616,7 +616,7 @@ func TestCollectionItemActionDenyAndFields(t *testing.T) {
 	decBobCLI := eng.Decide(ctx, authz.Subject{ID: "bob"}, authz.Request{
 		Action:     "svc.list",
 		Collection: true,
-		Context:    authz.Context{Via: "cli"},
+		Context:    authz.Context{Attrs: map[string]string{"via": "cli"}},
 	})
 	if !decBobCLI.Allowed || !decBobCLI.Fields.All {
 		t.Fatalf("expected bob cli collection open, got %+v", decBobCLI)

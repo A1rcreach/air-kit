@@ -175,7 +175,8 @@ func MatchesAny(targets []Ref, inh Inheritance, resourcePaths []Path) bool {
 }
 
 // Membership binds a subject to a scope node with scoped roles, groups,
-// attributes, and an inheritance policy.
+// string attributes (exposed as fallback for subject.<key> when this membership
+// applies to the target resource), and an inheritance policy.
 type Membership struct {
 	At          Ref               `json:"at"`
 	Roles       []string          `json:"roles,omitempty"`

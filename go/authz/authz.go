@@ -30,29 +30,46 @@ const (
 )
 
 // Subject identifies the calling principal of an authorization request.
+//
+// Attribute resolution order for subject.<key>:
+//  1. Direct Subject.Attrs / IntAttrs / BoolAttrs supplied by the caller.
+//  2. PrincipalRecord.Attrs / IntAttrs / BoolAttrs loaded from PrincipalProvider.
+//  3. For string attributes only: matching scope.Membership.Attrs (in membership
+//     order) whose scope applies to the target resource.
 type Subject struct {
 	ID           string
 	Tenant       string
 	Groups       []string
 	Attrs        map[string]string
+	IntAttrs     map[string]int64
+	BoolAttrs    map[string]bool
 	BreakGlass   bool
 	Internal     string
 	Attenuations []spi.Attenuation
 }
 
 // Resource is the business-agnostic target of an authorization request.
-// AttrSets holds every resource state touched by the request (e.g. both current
-// and proposed state on an update, or every item in a batch operation).
-// Allow rules must satisfy EVERY AttrSet (universal quantifier); Deny rules
-// reject the entire request if ANY AttrSet matches (existential quantifier).
+//
+// AttrSets, IntAttrSets, and BoolAttrSets hold every resource state touched by
+// the request (e.g. both current and proposed state on an update, or every item
+// in a batch operation). Within each state i, keys in AttrSets[i] take precedence
+// over top-level Resource.{ID,Type,Owner}, and IntAttrSets[i]/BoolAttrSets[i]
+// take precedence over Resource.{IntAttrs,BoolAttrs}.
+//
+// Allow rules must satisfy EVERY state (universal quantifier); Deny rules reject
+// the entire request if ANY state matches (existential quantifier).
 type Resource struct {
-	Type      string
-	ID        string
-	Tenant    string
-	Owner     string
-	Relations map[string][]string
-	Scopes    []scope.Ref
-	AttrSets  []map[string]string
+	Type         string
+	ID           string
+	Tenant       string
+	Owner        string
+	Relations    map[string][]string
+	Scopes       []scope.Ref
+	AttrSets     []map[string]string
+	IntAttrs     map[string]int64
+	BoolAttrs    map[string]bool
+	IntAttrSets  []map[string]int64
+	BoolAttrSets []map[string]bool
 }
 
 // NoResource returns an empty resource with no specific target.
@@ -96,13 +113,15 @@ func OwnedResource(typ, id, owner string) Resource {
 	return r
 }
 
-// Context carries ambient request context readable by conditions.
+// Context carries ambient request context readable by conditions under context.*.
+// Now populates context.now (KindInt); Tenant populates context.tenant (KindString);
+// Attrs, IntAttrs, and BoolAttrs populate arbitrary context.<key> references.
 type Context struct {
-	Now    int64
-	Via    string
-	Node   string
-	Tenant string
-	Attrs  map[string]string
+	Now       int64
+	Tenant    string
+	Attrs     map[string]string
+	IntAttrs  map[string]int64
+	BoolAttrs map[string]bool
 }
 
 // Request is a single authorization question evaluated against a Snapshot or Engine.

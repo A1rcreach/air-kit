@@ -1,6 +1,6 @@
 // Package expr implements a finite, strictly typed condition AST evaluated
 // under Kleene three-valued logic (K3), together with a fluent builder,
-// polynomial-time attenuation/coverage proofs (Covers), and canonical rule diffs.
+// and polynomial-time attenuation/coverage proofs (Covers).
 //
 // It depends solely on the Go standard library.
 package expr
@@ -178,7 +178,7 @@ func RefKind(ref string, custom KindResolver) (Kind, error) {
 	case "context.now":
 		return KindInt, nil
 	case "subject.id", "subject.tenant", "resource.id", "resource.type", "resource.tenant", "resource.owner",
-		"context.via", "context.tenant", "context.node":
+		"context.tenant":
 		return KindString, nil
 	}
 	for _, pfx := range []string{"subject.", "resource.", "context."} {
@@ -245,7 +245,7 @@ type CheckOptions struct {
 	MaxDepth     int          // <= 0 defaults to DefaultMaxDepth (8)
 	MaxNodes     int          // <= 0 defaults to DefaultMaxNodes (64)
 	KindResolver KindResolver // optional custom reference type resolver
-	// OpaqueRefs lists references (e.g. "context.node") for which prefix and
+	// OpaqueRefs lists references (e.g. "context.token_id") for which prefix and
 	// ordering operators (lt/gt/le/ge) are forbidden.
 	OpaqueRefs []string
 }
@@ -416,23 +416,9 @@ func checkSameScalar(cmp *Cmp, op string, resolver KindResolver) error {
 func Canonical(c Cond) Cond {
 	switch {
 	case len(c.All) > 0:
-		out := make([]Cond, len(c.All))
-		for i, x := range c.All {
-			out[i] = Canonical(x)
-		}
-		slices.SortFunc(out, func(a, b Cond) int {
-			return strings.Compare(Key(a), Key(b))
-		})
-		return Cond{All: out}
+		return Cond{All: canonicalSlice(c.All)}
 	case len(c.Any) > 0:
-		out := make([]Cond, len(c.Any))
-		for i, x := range c.Any {
-			out[i] = Canonical(x)
-		}
-		slices.SortFunc(out, func(a, b Cond) int {
-			return strings.Compare(Key(a), Key(b))
-		})
-		return Cond{Any: out}
+		return Cond{Any: canonicalSlice(c.Any)}
 	case c.Not != nil:
 		sub := Canonical(*c.Not)
 		return Cond{Not: &sub}
@@ -458,4 +444,25 @@ func uniqueSortedStrings(in []string) []string {
 	out := slices.Clone(in)
 	slices.Sort(out)
 	return slices.Compact(out)
+}
+
+func canonicalSlice(in []Cond) []Cond {
+	type keyed struct {
+		cond Cond
+		key  string
+	}
+	items := make([]keyed, len(in))
+	for i, x := range in {
+		c := Canonical(x)
+		b, _ := json.Marshal(c)
+		items[i] = keyed{cond: c, key: string(b)}
+	}
+	slices.SortFunc(items, func(a, b keyed) int {
+		return strings.Compare(a.key, b.key)
+	})
+	out := make([]Cond, len(in))
+	for i, it := range items {
+		out[i] = it.cond
+	}
+	return out
 }

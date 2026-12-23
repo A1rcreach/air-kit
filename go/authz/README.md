@@ -29,9 +29,9 @@
 github.com/A1rcreach/air-kit/go/authz
 ├── authz (根包)   # Engine、Immutable Snapshot、Decide/Explain、DecideBatch/Filter、StillValid、AuthorizeDelegationInTx
 ├── schema/        # 正交 ActionMeta、AuthMode、EffectKind、FieldSet、Registry 静态校验与通配展开
-├── expr/          # 强类型条件 AST、Kleene-K3 求值、Fluent Builder、Window、Covers 防提权证明、Rule Diff
+├── expr/          # 强类型条件 AST、Kleene-K3 求值、Fluent Builder、Window、Covers/Disjoint 防提权证明
 ├── scope/         # 可插拔组织/作用域 SPI（OrgResolver）+ 内置 Flat / Tree / Matrix(DAG)
-├── spi/           # 纯接口契约：Transactor、PolicyStore、PrincipalProvider、RevisionStore、RelationResolver、Clock
+├── spi/           # 纯接口契约（Transactor/PolicyStore/PrincipalProvider/RevisionStore/RelationResolver/Clock）与 CanonicalRules/Diff
 ├── audit/         # 结构化 ReasonCode、按需零分配 DecisionTrace Recorder
 └── authztest/     # 并发安全内存 Store、RelationResolver、Fixture Builder 与断言工具
 ```
@@ -57,10 +57,11 @@ github.com/A1rcreach/air-kit/go/authz
 - 列表预开模式（`Collection: true`）下，所有 `resource.*` 引用自动求值为 `TriUnknown`，`subject.*` 与 `context.*` 正常求值。
 - 内置深度上限（默认 8 层）与节点数上限（默认 64 节点）防 DoS，并支持 `OpaqueRefs` 禁止对不透明标识符使用前缀或大小比较。
 
-### 4. Multi-AttrSets 量词与 Deny-Overrides
-当一次变更涉及多个状态快照（如“变更前旧状态 + 变更后新状态”）时，可传入多组 `Resource.AttrSets`：
-- **Allow 采用全称量词（∀）**：每一组 `AttrSet` 都必须满足条件才允许，防止把合法资源篡改为越权状态（或反之）。
-- **Deny 采用存在量词（∃）**：只要任意一组 `AttrSet` 命中 Deny 条件，整笔请求直接拒绝。
+### 4. 强类型属性、Multi-AttrSets 量词与 Deny-Overrides
+- **零反射强类型属性**：`Subject`、`Resource`、`Context` 与 `spi.PrincipalRecord` 均原生支持 `Attrs`（string）、`IntAttrs`（int64）与 `BoolAttrs`（bool），配合 `CheckOptions.KindResolver` 实现从静态校验、运行时求值到委托覆盖证明的 `KindString` / `KindInt` / `KindBool` 全链路闭环。
+- **Multi-AttrSets 量词**：当一次变更涉及多个状态快照（如“变更前旧状态 + 变更后新状态”）时，可传入按索引对齐的 `Resource.AttrSets` / `IntAttrSets` / `BoolAttrSets`。每组状态内的 `id` / `type` / `owner` 及类型化键**优先于**顶层 `Resource` 字段，避免多状态被顶层字段遮蔽：
+  - **Allow 采用全称量词（∀）**：每一组状态都必须满足条件才允许，防止把合法资源篡改为越权状态（或反之）。
+  - **Deny 采用存在量词（∃）**：只要任意一组状态命中 Deny 条件，整笔请求直接拒绝。
 - **Deny-Overrides 绝对优先**：显式 Deny 永远压过 Role Allow、Direct Allow、通配 Allow 与 `AllowedRelations`。
 
 ### 5. 显式 `FieldSet` 投影
@@ -127,8 +128,7 @@ func main() {
 			AttrSets: []map[string]string{{"env": "prod"}},
 		},
 	})
-	fmt.Printf("allowed=%v reason=%s fields=%v
-", dec.Allowed, dec.Reason, dec.Fields.Slice())
+	fmt.Printf("allowed=%v reason=%s fields=%v\n", dec.Allowed, dec.Reason, dec.Fields.Slice())
 }
 ```
 
@@ -160,7 +160,7 @@ func main() {
 - `scope.InheritDownward`（零值默认）：挂载在父节点的角色、组或 Grant 自动向下覆盖所有子孙节点。
 - `scope.InheritExactOnly`：仅对叶子节点精确等于挂载点的资源生效。
 
-解析后的作用域会自动投影到 ABAC 属性 `resource.scopes` 与 `subject.scopes`，可直接在条件中用 `expr.Contains("resource.scopes", "dept:eng")` 或 `expr.Intersects(...)` 组合判断。
+解析后的作用域会自动投影到 ABAC 属性 `resource.scopes` 与 `subject.scopes`，可直接在条件中用 `expr.Contains("resource.scopes", "dept:eng")` 或 `expr.Intersects(...)` 组合判断。命中的 `scope.Membership.Attrs` 会作为 `subject.<key>` 的回退属性参与条件求值（优先级：调用方 `Subject.Attrs` > `PrincipalRecord.Attrs` > 首个命中资源作用域的 `Membership.Attrs`）。
 
 ---
 
@@ -177,7 +177,8 @@ func main() {
 当用户要把自己的部分权限转授给他人（签发子 Token、创建角色绑定等）时，在写事务内调用 `eng.AuthorizeDelegationInTx(ctx, txView, caller, req)` 防止 TOCTOU 提权：
 - **时间窗单调性**：Allow 仅在持有窗口完全覆盖请求窗口时参与证明；任何与请求窗口**部分重叠**的持有 Deny 都会阻断委托（除非条件可静态证明互斥）。
 - **字段集单调性**：持有 `FieldSet` 必须覆盖请求 `FieldSet`，且所有字段必须已在 `Registry` 声明。
-- **条件覆盖与单轴并集**：通过多项式时间 `expr.CondCovers` 与 `expr.SingleAxisUnionCovers` 验证条件收窄，自动阻断去掉关键约束、扩张区间或绕过 `context.via` 的尝试。
+- **作用域单调性**：`DelegationRequest.Scopes` / `Inheritance` 受严格校验（并自动纳入 `OrgResolver.Memberships` 授予的角色）：局部组织 Grant 永不可委托为全局 Grant 或上级/兄弟节点 Grant；任何与目标作用域重叠（祖先、自身、或向下继承时的子孙节点）的持有 Deny 都会阻断委托。
+- **条件覆盖与静态互斥**：通过纯数学多项式时间谓词 `expr.CondCovers`、`expr.CondsDisjoint` 与 `expr.SingleAxisUnionCovers` 验证字符串、整数区间与布尔域收窄；Deny 互斥只基于所有未来请求上下文的静态互斥性证明，绝不依赖调用者当前上下文豁免。
 - **衰减链约束**：如果调用者本身受 `Attenuations` 限制，转授出的权限不能突破衰减链上界。
 
 ---
@@ -185,7 +186,7 @@ func main() {
 ## 长连接 O(1) 复核与列表裁剪
 
 - **长连接 / 流式会话（`Engine.StillValid`）**：
-  在 `now < snap.NextTransitionAt()`（或无定时边界）且 `RevisionStore.Revision(ctx, tenant)` 未变化时，`StillValid` 直接在内存不可变快照上复核请求，**0 次回源加载 Principal / Grants / Roles / Memberships**，且严格保留原 `FieldSet` 投影；仅在修订号变更或跨过时间窗边界时重建快照。
+  在已配置修订源（`Transactor` 或 `RevisionStore`）、`now < snap.NextTransitionAt()`（或无定时边界）且 `RevisionStore.Revision(ctx, tenant)` 未变化时，`StillValid` 直接在内存不可变快照上复核请求，**0 次回源加载 Principal / Grants / Roles / Memberships**，且严格保留原 `FieldSet` 投影；仅在修订号变更、跨过时间窗边界或未配置修订源（fail-closed）时重建快照。
 - **列表页批量裁剪（`DecideBatch` / `Filter` / `FilterWithDecisions`）**：
   先抓取一次 `snap := eng.Snapshot(ctx, caller)`，再使用泛型 `authz.Filter(ctx, snap, items, toReq)` 在单快照下完成整页过滤，彻底消除 N+1 数据库查询。
 - **单路径可观测（`Decide` vs `Explain`）**：

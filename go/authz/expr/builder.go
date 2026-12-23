@@ -16,6 +16,11 @@ func EqBool(ref string, b bool) Cond {
 	return Cond{Eq: &Cmp{Left: Ref(ref), Right: Bool(b)}}
 }
 
+// NeBool builds a boolean inequality condition (ref != b).
+func NeBool(ref string, b bool) Cond {
+	return Cond{Ne: &Cmp{Left: Ref(ref), Right: Bool(b)}}
+}
+
 // Ne builds a scalar string inequality condition (ref != val).
 func Ne(ref, val string) Cond { return Cond{Ne: &Cmp{Left: Ref(ref), Right: Str(val)}} }
 
@@ -158,3 +163,18 @@ func (a SetAttrRef) Intersects(vals ...string) Cond { return Intersects(string(a
 
 // Exists matches when the set is present and non-empty.
 func (a SetAttrRef) Exists() Cond { return Exists(string(a)) }
+
+// BoolAttrRef is a typed fluent builder for boolean attribute references.
+type BoolAttrRef string
+
+// BoolAttr starts a fluent boolean-attribute condition builder for ref.
+func BoolAttr(ref string) BoolAttrRef { return BoolAttrRef(ref) }
+
+// Eq matches when the boolean attribute equals b.
+func (a BoolAttrRef) Eq(b bool) Cond { return EqBool(string(a), b) }
+
+// Ne matches when the boolean attribute does not equal b.
+func (a BoolAttrRef) Ne(b bool) Cond { return NeBool(string(a), b) }
+
+// Exists matches when the boolean attribute is present.
+func (a BoolAttrRef) Exists() Cond { return Exists(string(a)) }
