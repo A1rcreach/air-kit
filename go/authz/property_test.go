@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"math/rand"
-	"slices"
 	"testing"
 	"time"
 
@@ -12,6 +11,7 @@ import (
 	"github.com/A1rcreach/air-kit/go/authz/audit"
 	"github.com/A1rcreach/air-kit/go/authz/authztest"
 	"github.com/A1rcreach/air-kit/go/authz/expr"
+	"github.com/A1rcreach/air-kit/go/authz/schema"
 	"github.com/A1rcreach/air-kit/go/authz/spi"
 )
 
@@ -19,9 +19,9 @@ import (
 // seed and a minimal counterexample so the case can be replayed alone.
 
 const (
-	propertySeedDeny      int64 = 2025122201
-	propertySeedBool      int64 = 2025122202
-	propertySeedMono      int64 = 2025122203
+	propertySeedDeny       int64 = 2025122201
+	propertySeedBool       int64 = 2025122202
+	propertySeedMono       int64 = 2025122203
 	propertySeedDelegation int64 = 2025122204
 )
 
@@ -40,11 +40,11 @@ func TestPropertyDenyOverrides(t *testing.T) {
 
 	envs := []string{"dev", "staging", "prod", "restricted"}
 	actions := []string{"doc.read", "doc.write", "doc.list"}
-	fieldSets := [][]string{
-		nil, // AllFields via empty Rule.Fields
-		{"id"},
-		{"id", "title"},
-		{"id", "title", "body"},
+	fieldSets := []schema.FieldSet{
+		schema.AllFields(),
+		schema.SomeFields("id"),
+		schema.SomeFields("id", "title"),
+		schema.SomeFields("id", "title", "body"),
 	}
 
 	for i := 0; i < N; i++ {
@@ -59,7 +59,7 @@ func TestPropertyDenyOverrides(t *testing.T) {
 			if rng.Intn(2) == 0 {
 				when = []expr.Cond{expr.In("resource.env", pickStrings(rng, envs, 1+rng.Intn(len(envs)))...)}
 			}
-			rule := spi.Rule{Effect: spi.EffectAllow, Actions: []string{act}, When: when, Fields: slices.Clone(fs)}
+			rule := spi.Rule{Effect: spi.EffectAllow, Actions: []string{act}, When: when, Fields: fs.Clone()}
 			store.AddGrant("", "alice", authztest.DirectGrant(fmt.Sprintf("g-allow-%d", a), rule))
 		}
 		// Occasional unconditional allow so many requests start permitted.
@@ -252,12 +252,13 @@ func TestPropertyAllowUnionMonotonicity(t *testing.T) {
 
 	envs := []string{"dev", "staging", "prod"}
 	actions := []string{"doc.read", "doc.write"}
-	fieldSets := [][]string{
-		nil,
-		{"id"},
-		{"id", "title"},
-		{"title", "body"},
-		{"id", "title", "body", "secret"},
+	fieldSets := []schema.FieldSet{
+		schema.AllFields(),
+		schema.SomeFields("id"),
+		schema.SomeFields("id", "title"),
+		schema.SomeFields("id", "title", "body"),
+		schema.SomeFields("title", "body"),
+		schema.SomeFields("id", "title", "body", "secret"),
 	}
 
 	for i := 0; i < N; i++ {
@@ -299,12 +300,12 @@ func TestPropertyAllowUnionMonotonicity(t *testing.T) {
 	}
 }
 
-func randomAllowRules(rng *rand.Rand, actions, envs []string, fieldSets [][]string, n int) []spi.Rule {
+func randomAllowRules(rng *rand.Rand, actions, envs []string, fieldSets []schema.FieldSet, n int) []spi.Rule {
 	out := make([]spi.Rule, 0, n)
 	for i := 0; i < n; i++ {
 		act := actions[rng.Intn(len(actions))]
 		fs := fieldSets[rng.Intn(len(fieldSets))]
-		rule := spi.Rule{Effect: spi.EffectAllow, Actions: []string{act}, Fields: slices.Clone(fs)}
+		rule := spi.Rule{Effect: spi.EffectAllow, Actions: []string{act}, Fields: fs.Clone()}
 		if rng.Intn(2) == 0 {
 			rule.When = []expr.Cond{expr.In("resource.env", pickStrings(rng, envs, 1+rng.Intn(len(envs)))...)}
 		}
@@ -340,11 +341,11 @@ func TestPropertyDelegationSoundness(t *testing.T) {
 
 	envs := []string{"dev", "staging", "prod"}
 	actions := []string{"doc.read", "doc.write"} // ModeAuthorized + Delegable
-	fieldSets := [][]string{
-		nil,
-		{"id"},
-		{"id", "title"},
-		{"id", "title", "body"},
+	fieldSets := []schema.FieldSet{
+		schema.AllFields(),
+		schema.SomeFields("id"),
+		schema.SomeFields("id", "title"),
+		schema.SomeFields("id", "title", "body"),
 	}
 
 	passed := 0
@@ -372,7 +373,7 @@ func TestPropertyDelegationSoundness(t *testing.T) {
 			holderRules = append(holderRules, spi.Rule{
 				Effect:  spi.EffectAllow,
 				Actions: []string{"doc.read", "doc.write"},
-				Fields:  nil, // AllFields
+				Fields:  schema.AllFields(),
 			})
 		}
 		hg := authztest.DirectGrant("g-holder", holderRules...)
@@ -383,8 +384,8 @@ func TestPropertyDelegationSoundness(t *testing.T) {
 		wantRules := randomAllowRules(rng, actions, envs, fieldSets, 1+rng.Intn(2))
 		// Narrow fields relative to All when holder has All — still valid attenuation.
 		for j := range wantRules {
-			if len(wantRules[j].Fields) == 0 && rng.Intn(2) == 0 {
-				wantRules[j].Fields = []string{"id", "title"}
+			if wantRules[j].Fields.All && rng.Intn(2) == 0 {
+				wantRules[j].Fields = schema.SomeFields("id", "title")
 			}
 		}
 

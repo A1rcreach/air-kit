@@ -19,7 +19,7 @@
 9. [SPI 适配清单](#spi-适配清单)
 10. [ReasonCode 速查表](#reasoncode-速查表)
 11. [性质测试（Property Tests）](#性质测试property-tests)
-12. [规则 Fields 编码（已知歧义与目标态）](#规则-fields-编码已知歧义与目标态)
+12. [规则 Fields 编码](#规则-fields-编码)
 
 ---
 
@@ -67,7 +67,7 @@ github.com/A1rcreach/air-kit/go/authz
 - **Deny-Overrides 绝对优先**：显式 Deny 永远压过 Role Allow、Direct Allow、通配 Allow 与 `AllowedRelations`。
 
 ### 5. 显式 `FieldSet` 投影
-多条 Allow 规则命中时取 `FieldSet` 并集（`Union`）；经过能力衰减链（`Attenuation`）时取交集（`Intersect`），若收窄为空集则直接拒绝（`ReasonAttenuationDenied`）。
+多条 Allow 规则命中时取 `FieldSet` 并集（`Union`）；经过能力衰减链（`Attenuation`）时取交集（`Intersect`），若收窄为空集则直接拒绝（`ReasonAttenuationDenied`）。规则与决策线上统一使用 `{"all":true}` / `{"list":[...]}` / `{"list":[]}`，可表达零字段。
 
 ---
 
@@ -109,7 +109,7 @@ func main() {
 		Effect:  spi.EffectAllow,
 		Actions: []string{"project.read"},
 		When:    []expr.Cond{expr.Eq("resource.env", "prod")},
-		Fields:  []string{"id", "name"},
+		Fields:  schema.SomeFields("id", "name"),
 	}))
 
 	// 3. 构建 Engine（并发安全，进程内单例复用）
@@ -130,7 +130,7 @@ func main() {
 			AttrSets: []map[string]string{{"env": "prod"}},
 		},
 	})
-	fmt.Printf("allowed=%v reason=%s fields=%v\n", dec.Allowed, dec.Reason, dec.Fields.Slice())
+	fmt.Printf("allowed=%v reason=%s fields=%+v\n", dec.Allowed, dec.Reason, dec.Fields)
 }
 ```
 
@@ -250,21 +250,9 @@ func main() {
 
 ---
 
-## 规则 Fields 编码（已知歧义与目标态）
+## 规则 Fields 编码
 
-### 现状（v0.1.x，刻意未在本版本打破）
-
-| 层 | 类型 | 空值语义 |
-|---|---|---|
-| 运行时投影 | `schema.FieldSet{All, List}` | `All=false` 且 `List` 空 = **零字段**（`NoFields`） |
-| 规则存储 / JSON | `spi.Rule.Fields []string` `omitempty` | 空 / 省略 = **全部字段**（`AllFields`） |
-| 决策裁剪输出 | `FieldSet.Slice()` → `[]string` | `All=true` 时返回 `nil`（宿主常解释为全部字段） |
-
-因此 **`Rule.Fields` 无法表达「允许动作但零字段」**；空切片在规则里与「全集」绑定，在运行时 `FieldSet` 里却与「空集」绑定。这是存储编码尖角，不是运行时投影的 bug。
-
-### 目标态（破坏性、零垫片；需与宿主 API / 前端契约同步）
-
-把规则与决策线上的投影改成显式结构，例如直接序列化 `FieldSet`：
+`spi.Rule.Fields` 与决策输出均为显式 `schema.FieldSet`。JSON 三种状态：
 
 ```json
 { "all": true }
@@ -272,10 +260,14 @@ func main() {
 { "list": [] }
 ```
 
-- `all: true` → 全部字段  
-- `list: [...]` → 仅这些字段  
-- `list: []` 且无 `all` → 零字段  
+| 形态 | 含义 |
+|---|---|
+| `{"all":true}` | 全部字段（`AllFields`） |
+| `{"list":["id","title"]}` | 仅这些字段（`SomeFields`） |
+| `{"list":[]}` | 零字段（`NoFields`）；`list` 不得被 `omitempty` 省略 |
 
-迁移：存量空 `fields` / 省略 → `{ "all": true }`；非空数组 → `{ "list": [...] }`。
+规则 JSON **必须**携带 `fields`。缺失 `fields`、旧的 JSON 数组、`all:true` 同时带 `list`、以及无法判定的对象，解码一律失败。不保留「空切片 / 省略 = 全部字段」的旧解释。
 
-**影响面（宿主侧，本仓库不改）**：AirCLI-CTL 的 `api.RoleRule.Fields`、`api.AccessDecision.Fields`、`api.Grant.Fields`（forward）、`policy.ruleFromAPI` / `rulesAPI`、角色/授权 JSON 持久化；AirCLI-Web `contract.ts` 的 `AccessDecision.fields` 与身份模块 `WireRule.fields`。应在同一变更里改掉「empty means every field」注释与前端解释，不留双语义垫片。
+`spi.Attenuation.Fields` 仍是 `*schema.FieldSet`：`nil` 表示不收窄；非 nil（含零字段）与 Allow 结果取交集。
+
+**宿主同步点（本仓库不改）**：AirCLI-CTL 的 `api.RoleRule.Fields`、`api.AccessDecision.Fields`、`api.Grant.Fields`（forward）、`policy.ruleFromAPI` / `rulesAPI`、角色/授权 JSON 持久化；AirCLI-Web `contract.ts` 的 `AccessDecision.fields` 与身份模块 `WireRule.fields`。

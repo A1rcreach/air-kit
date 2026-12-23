@@ -234,7 +234,7 @@ func (e *Engine) AuthorizeDelegationInTx(ctx context.Context, view spi.ReadView,
 			if !ok || !meta.Delegable() {
 				return &DelegationError{Action: act, Detail: "action is not delegable"}
 			}
-			if err := e.registry.ValidateFields(act, want.FieldSet()); err != nil {
+			if err := e.registry.ValidateFields(act, want.Fields); err != nil {
 				return &DelegationError{Action: act, Detail: err.Error()}
 			}
 			// Check caller's attenuations first (even for BreakGlass).
@@ -311,7 +311,7 @@ func (e *Engine) grantOverlapsReqScopes(
 }
 
 func attenuationsCoverWant(atts []spi.Attenuation, action string, explicitOnly bool, want spi.Rule) bool {
-	wantFields := want.FieldSet()
+	wantFields := want.Fields
 	for _, att := range atts {
 		if !att.AllowsAction(action, explicitOnly) {
 			return false
@@ -327,7 +327,7 @@ func attenuationsCoverWant(atts []spi.Attenuation, action string, explicitOnly b
 }
 
 func (e *Engine) actionCovered(allowGrants, denyGrants []spi.Grant, action string, meta schema.ActionMeta, want spi.Rule) bool {
-	wantFields := want.FieldSet()
+	wantFields := want.Fields
 
 	// 1. Any matching held Deny overlapping the window and scope blocks delegation
 	// unless provably disjoint across all future contexts.
@@ -348,7 +348,7 @@ func (e *Engine) actionCovered(allowGrants, denyGrants []spi.Grant, action strin
 		if expr.HasDisallowedOpaqueOp(ru.When, e.checkOpts.OpaqueRefs) {
 			continue
 		}
-		if !ru.FieldSet().Covers(wantFields) {
+		if !ru.Fields.Covers(wantFields) {
 			continue
 		}
 		if expr.CondCovers(ru.When, want.When) {

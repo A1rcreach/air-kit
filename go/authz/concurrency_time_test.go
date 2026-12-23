@@ -32,7 +32,7 @@ func TestNanosecondTimeWindowAndStillValidFastPath(t *testing.T) {
 		Rules: []spi.Rule{{
 			Effect:  spi.EffectAllow,
 			Actions: []string{"doc.read"},
-			Fields:  []string{"id", "title"},
+			Fields:  schema.SomeFields("id", "title"),
 		}},
 	})
 

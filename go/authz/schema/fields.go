@@ -1,12 +1,26 @@
 package schema
 
-import "slices"
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"slices"
+)
 
 // FieldSet is an explicit result-field projection.
 //
 // All=true means every declared field is permitted.
 // All=false means ONLY the sorted unique fields in List are permitted;
 // an empty List permits NO fields (never all fields).
+//
+// JSON encoding (wire / storage):
+//
+//	{"all":true}              → AllFields
+//	{"list":["id","title"]}   → SomeFields
+//	{"list":[]}               → NoFields
+//
+// A JSON array, a missing object key on a Rule, all:true with a list key,
+// and objects that cannot be classified are rejected.
 type FieldSet struct {
 	All  bool
 	List []string
@@ -23,19 +37,12 @@ func SomeFields(fields ...string) FieldSet {
 	return FieldSet{List: uniqueSorted(fields)}
 }
 
-// FieldSetFromRule converts a stored rule's omitempty []string field list.
-//
-// Historical wire/storage encoding (ambiguous, kept until a coordinated break):
-//   - empty / omitted  → AllFields (unrestricted)
-//   - non-empty list   → SomeFields(list)
-// Zero fields (NoFields) cannot be expressed in this encoding at all.
-// Runtime FieldSet itself is unambiguous: All=false with empty List means NoFields.
-// Future breaking encoding should carry an explicit All flag (see authz README).
-func FieldSetFromRule(fields []string) FieldSet {
-	if len(fields) == 0 {
+// Clone returns a deep copy of f.
+func (f FieldSet) Clone() FieldSet {
+	if f.All {
 		return AllFields()
 	}
-	return SomeFields(fields...)
+	return FieldSet{List: slices.Clone(f.List)}
 }
 
 // Allows reports whether name is included in the projection.
@@ -46,14 +53,6 @@ func (f FieldSet) Allows(name string) bool {
 // IsEmpty reports whether no fields at all are permitted.
 func (f FieldSet) IsEmpty() bool {
 	return !f.All && len(f.List) == 0
-}
-
-// Slice returns nil when unrestricted, or a clone of the sorted allowed list.
-func (f FieldSet) Slice() []string {
-	if f.All {
-		return nil
-	}
-	return slices.Clone(f.List)
 }
 
 // Union returns the combined projection of f and other.
@@ -109,6 +108,85 @@ func (f FieldSet) Equal(other FieldSet) bool {
 		return true
 	}
 	return slices.Equal(f.List, other.List)
+}
+
+// MarshalJSON encodes the three explicit FieldSet states.
+// Empty List is always emitted as "list":[] (never omitted, never null).
+func (f FieldSet) MarshalJSON() ([]byte, error) {
+	if f.All {
+		return []byte(`{"all":true}`), nil
+	}
+	list := f.List
+	if list == nil {
+		list = []string{}
+	}
+	return json.Marshal(struct {
+		List []string `json:"list"`
+	}{List: list})
+}
+
+// UnmarshalJSON decodes an explicit FieldSet object.
+// JSON arrays and unclassifiable objects are rejected.
+func (f *FieldSet) UnmarshalJSON(data []byte) error {
+	data = bytes.TrimSpace(data)
+	if len(data) == 0 {
+		return fmt.Errorf("schema: FieldSet: empty input")
+	}
+	switch data[0] {
+	case '[':
+		return fmt.Errorf("schema: FieldSet must be a JSON object, not an array")
+	case '{':
+		// ok
+	default:
+		return fmt.Errorf("schema: FieldSet must be a JSON object")
+	}
+
+	var raw map[string]json.RawMessage
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return fmt.Errorf("schema: FieldSet: %w", err)
+	}
+	for k := range raw {
+		if k != "all" && k != "list" {
+			return fmt.Errorf("schema: FieldSet: unknown key %q", k)
+		}
+	}
+
+	allRaw, hasAll := raw["all"]
+	listRaw, hasList := raw["list"]
+	if !hasAll && !hasList {
+		return fmt.Errorf("schema: FieldSet requires \"all\" or \"list\"")
+	}
+
+	if hasAll {
+		var all bool
+		if err := json.Unmarshal(allRaw, &all); err != nil {
+			return fmt.Errorf("schema: FieldSet.all: %w", err)
+		}
+		if all {
+			if hasList {
+				return fmt.Errorf("schema: FieldSet: all:true must not include list")
+			}
+			*f = AllFields()
+			return nil
+		}
+		if !hasList {
+			return fmt.Errorf("schema: FieldSet: all:false requires list")
+		}
+	}
+
+	if string(bytes.TrimSpace(listRaw)) == "null" {
+		return fmt.Errorf("schema: FieldSet.list must be an array, not null")
+	}
+	var list []string
+	if err := json.Unmarshal(listRaw, &list); err != nil {
+		return fmt.Errorf("schema: FieldSet.list: %w", err)
+	}
+	if len(list) == 0 {
+		*f = NoFields()
+		return nil
+	}
+	*f = SomeFields(list...)
+	return nil
 }
 
 func uniqueSorted(in []string) []string {

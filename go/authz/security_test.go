@@ -222,7 +222,7 @@ func TestAdversarialAttenuationChainAttacks(t *testing.T) {
 	store.AddGrant("", "alice", authztest.DirectGrant("g-fields", spi.Rule{
 		Effect:  spi.EffectAllow,
 		Actions: []string{"doc.read"},
-		Fields:  []string{"id", "title", "body"},
+		Fields:  schema.SomeFields("id", "title", "body"),
 	}))
 	store.AddGrant("", "alice", authztest.DirectGrant("g-deny-secret",
 		authztest.DenyRuleWhen([]string{"doc.read"}, expr.Eq("resource.tier", "top")),
@@ -318,7 +318,7 @@ func TestAdversarialDelegationAntiEscalation(t *testing.T) {
 			Effect:  spi.EffectAllow,
 			Actions: []string{"doc.read"},
 			When:    []expr.Cond{expr.In("resource.env", "dev", "staging")},
-			Fields:  []string{"id", "title"},
+			Fields:  schema.SomeFields("id", "title"),
 		}},
 	})
 	// Alice ALSO has a partial-window Deny during [1400, 1600) for env=staging!
@@ -332,6 +332,7 @@ func TestAdversarialDelegationAntiEscalation(t *testing.T) {
 			Effect:  spi.EffectDeny,
 			Actions: []string{"doc.read"},
 			When:    []expr.Cond{expr.Eq("resource.env", "staging")},
+			Fields:  schema.AllFields(),
 		}},
 	})
 
@@ -353,7 +354,7 @@ func TestAdversarialDelegationAntiEscalation(t *testing.T) {
 			Effect:  spi.EffectAllow,
 			Actions: []string{"doc.read"},
 			When:    []expr.Cond{expr.Eq("resource.env", "dev")},
-			Fields:  []string{"id"},
+			Fields:  schema.SomeFields("id"),
 		}},
 	}); err != nil {
 		t.Fatalf("valid narrowed delegation should succeed, got: %v", err)
@@ -367,7 +368,7 @@ func TestAdversarialDelegationAntiEscalation(t *testing.T) {
 			Effect:  spi.EffectAllow,
 			Actions: []string{"doc.read"},
 			When:    []expr.Cond{expr.Eq("resource.env", "staging")},
-			Fields:  []string{"id"},
+			Fields:  schema.SomeFields("id"),
 		}},
 	}); err != nil {
 		t.Fatalf("non-overlapping deny window should allow delegation, got: %v", err)
@@ -388,7 +389,7 @@ func TestAdversarialDelegationAntiEscalation(t *testing.T) {
 					Effect:  spi.EffectAllow,
 					Actions: []string{"doc.read"},
 					When:    []expr.Cond{expr.Eq("resource.env", "staging")},
-					Fields:  []string{"id"},
+					Fields:  schema.SomeFields("id"),
 				}},
 			},
 		},
@@ -402,7 +403,7 @@ func TestAdversarialDelegationAntiEscalation(t *testing.T) {
 					Effect:  spi.EffectAllow,
 					Actions: []string{"doc.read"},
 					When:    []expr.Cond{expr.Eq("resource.env", "dev")},
-					Fields:  []string{"id"},
+					Fields:  schema.SomeFields("id"),
 				}},
 			},
 		},
@@ -416,7 +417,7 @@ func TestAdversarialDelegationAntiEscalation(t *testing.T) {
 					Effect:  spi.EffectAllow,
 					Actions: []string{"doc.read"},
 					When:    []expr.Cond{expr.Eq("resource.env", "dev")},
-					Fields:  []string{"id"},
+					Fields:  schema.SomeFields("id"),
 				}},
 			},
 		},
@@ -430,7 +431,7 @@ func TestAdversarialDelegationAntiEscalation(t *testing.T) {
 					Effect:  spi.EffectAllow,
 					Actions: []string{"doc.read"},
 					When:    []expr.Cond{expr.Eq("resource.env", "dev")},
-					Fields:  []string{"id"},
+					Fields:  schema.SomeFields("id"),
 				}},
 			},
 		},
@@ -453,7 +454,7 @@ func TestAdversarialDelegationAntiEscalation(t *testing.T) {
 					Effect:  spi.EffectAllow,
 					Actions: []string{"doc.read"},
 					When:    []expr.Cond{expr.Eq("resource.env", "dev")},
-					Fields:  []string{"id", "title", "body"}, // body not held!
+					Fields:  schema.SomeFields("id", "title", "body"), // body not held!
 				}},
 			},
 		},
@@ -466,7 +467,7 @@ func TestAdversarialDelegationAntiEscalation(t *testing.T) {
 				Rules: []spi.Rule{{
 					Effect:  spi.EffectAllow,
 					Actions: []string{"doc.read"},
-					Fields:  []string{"id"},
+					Fields:  schema.SomeFields("id"),
 				}},
 			},
 		},
@@ -480,7 +481,7 @@ func TestAdversarialDelegationAntiEscalation(t *testing.T) {
 					Effect:  spi.EffectAllow,
 					Actions: []string{"doc.read"},
 					When:    []expr.Cond{expr.Eq("resource.env", "dev")},
-					Fields:  []string{"id"},
+					Fields:  schema.SomeFields("id"),
 				}},
 			},
 		},
@@ -508,7 +509,7 @@ func TestAdversarialDelegationAntiEscalation(t *testing.T) {
 					Effect:  spi.EffectAllow,
 					Actions: []string{"doc.read"},
 					When:    []expr.Cond{expr.Eq("resource.env", "dev")},
-					Fields:  []string{"nonexistent_field"},
+					Fields:  schema.SomeFields("nonexistent_field"),
 				}},
 			},
 		},
@@ -529,7 +530,7 @@ func TestAdversarialDelegationAntiEscalation(t *testing.T) {
 					Effect:  spi.EffectAllow,
 					Actions: []string{"doc.read"},
 					When:    []expr.Cond{expr.Eq("resource.env", "staging")},
-					Fields:  []string{"id"},
+					Fields:  schema.SomeFields("id"),
 				}},
 			},
 		},
@@ -772,7 +773,7 @@ func TestUnavailableAndEvalEnvExhaustive(t *testing.T) {
 		ID:           "lead",
 		Attenuations: []spi.Attenuation{{Name: "narrow", Actions: []string{"doc.read"}, Fields: &fOnly}},
 	}, authz.DelegationRequest{
-		Rules: []spi.Rule{{Effect: spi.EffectAllow, Actions: []string{"doc.read"}, When: []expr.Cond{expr.Eq("resource.env", "dev")}, Fields: []string{"id", "title"}}},
+		Rules: []spi.Rule{{Effect: spi.EffectAllow, Actions: []string{"doc.read"}, When: []expr.Cond{expr.Eq("resource.env", "dev")}, Fields: schema.SomeFields("id", "title")}},
 	}); err == nil {
 		t.Fatal("expected error when delegation widens attenuation fields")
 	}

@@ -26,9 +26,13 @@ func TestClocks(t *testing.T) {
 }
 
 func TestRuleGrantAndAttenuationHelpers(t *testing.T) {
-	rAll := spi.Rule{Effect: spi.EffectAllow, Actions: []string{"doc.*"}}
-	if !rAll.FieldSet().All {
-		t.Fatal("empty rule Fields must convert to AllFields")
+	rAll := spi.Rule{Effect: spi.EffectAllow, Actions: []string{"doc.*"}, Fields: schema.AllFields()}
+	if !rAll.Fields.All {
+		t.Fatal("AllFields rule must have All=true")
+	}
+	rZero := spi.Rule{Effect: spi.EffectAllow, Actions: []string{"doc.read"}, Fields: schema.NoFields()}
+	if !rZero.Fields.IsEmpty() {
+		t.Fatal("NoFields rule must permit zero fields")
 	}
 	if !rAll.MatchesAction("doc.read", false) {
 		t.Fatal("doc.* should match doc.read when not explicitOnly")
@@ -40,9 +44,9 @@ func TestRuleGrantAndAttenuationHelpers(t *testing.T) {
 		t.Fatal("doc.* must not match other.read")
 	}
 
-	rSome := spi.Rule{Effect: spi.EffectAllow, Actions: []string{"doc.read"}, Fields: []string{"title", "id"}}
-	if !rSome.FieldSet().Equal(schema.SomeFields("id", "title")) {
-		t.Fatalf("unexpected FieldSet: %+v", rSome.FieldSet())
+	rSome := spi.Rule{Effect: spi.EffectAllow, Actions: []string{"doc.read"}, Fields: schema.SomeFields("title", "id")}
+	if !rSome.Fields.Equal(schema.SomeFields("id", "title")) {
+		t.Fatalf("unexpected FieldSet: %+v", rSome.Fields)
 	}
 
 	g := spi.Grant{NotBefore: 1000, NotAfter: 2000}

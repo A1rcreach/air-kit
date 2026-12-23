@@ -44,7 +44,7 @@ func TestDifferentialInvariantsMatrix(t *testing.T) {
 			Effect:  spi.EffectAllow,
 			Actions: []string{"doc.read", "doc.list"},
 			When:    []expr.Cond{expr.In("resource.env", "dev", "staging", "prod")},
-			Fields:  []string{"id", "title"},
+			Fields:  schema.SomeFields("id", "title"),
 		})
 		store.SetRole(ten, "writer", spi.Rule{
 			Effect:  spi.EffectAllow,
@@ -72,7 +72,7 @@ func TestDifferentialInvariantsMatrix(t *testing.T) {
 		store.AddGrant(ten, "ops", authztest.PlatformGrant("g-plat-"+ten, spi.Rule{
 			Effect:  spi.EffectAllow,
 			Actions: []string{"doc.read"},
-			Fields:  []string{"id", "title", "body"},
+			Fields:  schema.SomeFields("id", "title", "body"),
 		}))
 
 		// Owner relation on doc-1.

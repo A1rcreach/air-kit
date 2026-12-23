@@ -136,7 +136,4 @@ func TestFieldSetAlgebra(t *testing.T) {
 	if !ab.Intersect(schema.SomeFields("z")).IsEmpty() {
 		t.Fatal("disjoint Intersect must be empty")
 	}
-	if !schema.FieldSetFromRule(nil).All {
-		t.Fatal("empty rule fields must mean AllFields")
-	}
 }

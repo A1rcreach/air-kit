@@ -371,9 +371,9 @@ func (s *Snapshot) matchAllowForAction(
 				allowed = true
 				firstGrantID = ir.grantID
 				firstRuleIdx = ir.ruleIndex
-				fields = ir.rule.FieldSet()
+				fields = ir.rule.Fields
 			} else {
-				fields = fields.Union(ir.rule.FieldSet())
+				fields = fields.Union(ir.rule.Fields)
 			}
 			rec.Record(audit.Step{
 				Kind:      audit.StepRule,

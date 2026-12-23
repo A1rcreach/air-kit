@@ -6,6 +6,9 @@
 package spi
 
 import (
+	"encoding/json"
+	"fmt"
+
 	"github.com/A1rcreach/air-kit/go/authz/expr"
 	"github.com/A1rcreach/air-kit/go/authz/schema"
 	"github.com/A1rcreach/air-kit/go/authz/scope"
@@ -20,19 +23,45 @@ const (
 )
 
 // Rule is a single allow or deny statement over one or more action patterns,
-// guarded by typed conditions and an optional result-field projection.
+// guarded by typed conditions and an explicit result-field projection.
+//
+// Fields is required on the wire: JSON must carry an explicit FieldSet object
+// ({"all":true}, {"list":[...]}, or {"list":[]}). Omitted fields fail decoding.
 type Rule struct {
-	Effect  Effect      `json:"effect"`
-	Actions []string    `json:"actions"`
-	When    []expr.Cond `json:"when,omitempty"`
-	Fields  []string    `json:"fields,omitempty"`
+	Effect  Effect          `json:"effect"`
+	Actions []string        `json:"actions"`
+	When    []expr.Cond     `json:"when,omitempty"`
+	Fields  schema.FieldSet `json:"fields"`
 }
 
-// FieldSet returns the explicit FieldSet projection of r.
-// Empty r.Fields means unrestricted (AllFields); NoFields is inexpressible
-// in this []string encoding (see schema.FieldSetFromRule).
-func (r Rule) FieldSet() schema.FieldSet {
-	return schema.FieldSetFromRule(r.Fields)
+// UnmarshalJSON requires an explicit fields object and rejects legacy encodings.
+func (r *Rule) UnmarshalJSON(data []byte) error {
+	var raw map[string]json.RawMessage
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	fieldsRaw, ok := raw["fields"]
+	if !ok {
+		return fmt.Errorf("spi: Rule.fields is required")
+	}
+	type ruleBody struct {
+		Effect  Effect      `json:"effect"`
+		Actions []string    `json:"actions"`
+		When    []expr.Cond `json:"when"`
+	}
+	var body ruleBody
+	if err := json.Unmarshal(data, &body); err != nil {
+		return err
+	}
+	var fields schema.FieldSet
+	if err := json.Unmarshal(fieldsRaw, &fields); err != nil {
+		return err
+	}
+	r.Effect = body.Effect
+	r.Actions = body.Actions
+	r.When = body.When
+	r.Fields = fields
+	return nil
 }
 
 // MatchesAction reports whether any pattern in r.Actions matches action.
@@ -118,7 +147,7 @@ type Attenuation struct {
 	Name    string           `json:"name,omitempty"`
 	Actions []string         `json:"actions,omitempty"` // empty = all actions allowed by grant
 	When    []expr.Cond      `json:"when,omitempty"`    // all must hold
-	Fields  *schema.FieldSet `json:"fields,omitempty"`  // nil = unrestricted; non-nil = intersect
+	Fields  *schema.FieldSet `json:"fields,omitempty"`  // nil = do not narrow; non-nil (incl. empty) = intersect
 }
 
 // AllowsAction reports whether a permits action (respecting explicitOnly).

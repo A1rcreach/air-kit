@@ -6,28 +6,29 @@ import (
 	"github.com/A1rcreach/air-kit/go/authz"
 	"github.com/A1rcreach/air-kit/go/authz/audit"
 	"github.com/A1rcreach/air-kit/go/authz/expr"
+	"github.com/A1rcreach/air-kit/go/authz/schema"
 	"github.com/A1rcreach/air-kit/go/authz/scope"
 	"github.com/A1rcreach/air-kit/go/authz/spi"
 )
 
 // AllowRule creates an allow spi.Rule for actions.
 func AllowRule(actions ...string) spi.Rule {
-	return spi.Rule{Effect: spi.EffectAllow, Actions: actions}
+	return spi.Rule{Effect: spi.EffectAllow, Actions: actions, Fields: schema.AllFields()}
 }
 
 // AllowRuleWhen creates an allow spi.Rule with conditions.
 func AllowRuleWhen(actions []string, when ...expr.Cond) spi.Rule {
-	return spi.Rule{Effect: spi.EffectAllow, Actions: actions, When: when}
+	return spi.Rule{Effect: spi.EffectAllow, Actions: actions, When: when, Fields: schema.AllFields()}
 }
 
 // DenyRule creates a deny spi.Rule for actions.
 func DenyRule(actions ...string) spi.Rule {
-	return spi.Rule{Effect: spi.EffectDeny, Actions: actions}
+	return spi.Rule{Effect: spi.EffectDeny, Actions: actions, Fields: schema.AllFields()}
 }
 
 // DenyRuleWhen creates a deny spi.Rule with conditions.
 func DenyRuleWhen(actions []string, when ...expr.Cond) spi.Rule {
-	return spi.Rule{Effect: spi.EffectDeny, Actions: actions, When: when}
+	return spi.Rule{Effect: spi.EffectDeny, Actions: actions, When: when, Fields: schema.AllFields()}
 }
 
 // RoleGrant creates a role-backed Grant.

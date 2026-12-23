@@ -281,7 +281,7 @@ func TestAttenuationAndFieldProjection(t *testing.T) {
 	store := authztest.NewMemoryStore().
 		SetPrincipal(spi.PrincipalRecord{ID: "alice"}).
 		AddGrant("", "alice", authztest.DirectGrant("g1",
-			spi.Rule{Effect: spi.EffectAllow, Actions: []string{"doc.read"}, Fields: []string{"id", "title", "body"}},
+			spi.Rule{Effect: spi.EffectAllow, Actions: []string{"doc.read"}, Fields: schema.SomeFields("id", "title", "body")},
 		))
 
 	eng, err := authz.New(
@@ -315,7 +315,7 @@ func TestAttenuationAndFieldProjection(t *testing.T) {
 	})
 	authztest.AssertAllowed(t, dec)
 	if !dec.Fields.Equal(schema.SomeFields("id", "title")) {
-		t.Fatalf("expected intersected fields [id title], got %v", dec.Fields.Slice())
+		t.Fatalf("expected intersected fields [id title], got %+v", dec.Fields)
 	}
 
 	// Wrong env: denied by attenuation.
@@ -459,7 +459,7 @@ func TestAuthorizeDelegationInTx(t *testing.T) {
 					Effect:  spi.EffectAllow,
 					Actions: []string{"doc.read"},
 					When:    []expr.Cond{expr.Attr("resource.env").In("dev", "staging")},
-					Fields:  []string{"id", "title"},
+					Fields:  schema.SomeFields("id", "title"),
 				},
 			},
 			NotBefore: 100,
@@ -482,7 +482,7 @@ func TestAuthorizeDelegationInTx(t *testing.T) {
 			Effect:  spi.EffectAllow,
 			Actions: []string{"doc.read"},
 			When:    []expr.Cond{expr.Attr("resource.env").Eq("dev")},
-			Fields:  []string{"id"},
+			Fields:  schema.SomeFields("id"),
 		}},
 		Window: expr.Window{NotBefore: 200, NotAfter: 400},
 	}); err != nil {
@@ -495,7 +495,7 @@ func TestAuthorizeDelegationInTx(t *testing.T) {
 			Effect:  spi.EffectAllow,
 			Actions: []string{"doc.read"},
 			When:    []expr.Cond{expr.Attr("resource.env").Eq("dev")},
-			Fields:  []string{"id", "secret"},
+			Fields:  schema.SomeFields("id", "secret"),
 		}},
 		Window: expr.Window{NotBefore: 200, NotAfter: 400},
 	}); err == nil {
@@ -508,7 +508,7 @@ func TestAuthorizeDelegationInTx(t *testing.T) {
 			Effect:  spi.EffectAllow,
 			Actions: []string{"doc.read"},
 			When:    []expr.Cond{expr.Attr("resource.env").Eq("dev")},
-			Fields:  []string{"id"},
+			Fields:  schema.SomeFields("id"),
 		}},
 		Window: expr.Window{NotBefore: 200, NotAfter: 600},
 	}); err == nil {
@@ -521,7 +521,7 @@ func TestAuthorizeDelegationInTx(t *testing.T) {
 			Effect:  spi.EffectAllow,
 			Actions: []string{"doc.read"},
 			When:    []expr.Cond{expr.Attr("resource.env").Eq("prod")},
-			Fields:  []string{"id"},
+			Fields:  schema.SomeFields("id"),
 		}},
 		Window: expr.Window{NotBefore: 200, NotAfter: 400},
 	}); err == nil {
@@ -577,15 +577,15 @@ func TestCollectionItemActionDenyAndFields(t *testing.T) {
 		ID:     "g-alice-show",
 		Source: spi.GrantDirect,
 		Rules: []spi.Rule{
-			{Effect: spi.EffectAllow, Actions: []string{"svc.show"}, Fields: []string{"name"}},
+			{Effect: spi.EffectAllow, Actions: []string{"svc.show"}, Fields: schema.SomeFields("name")},
 		},
 	})
 	store.AddGrant("", "bob", spi.Grant{
 		ID:     "g-bob-show",
 		Source: spi.GrantDirect,
 		Rules: []spi.Rule{
-			{Effect: spi.EffectAllow, Actions: []string{"svc.show"}},
-			{Effect: spi.EffectDeny, Actions: []string{"svc.show"}, When: []expr.Cond{expr.Eq("context.via", "web")}},
+			{Effect: spi.EffectAllow, Actions: []string{"svc.show"}, Fields: schema.AllFields()},
+			{Effect: spi.EffectDeny, Actions: []string{"svc.show"}, When: []expr.Cond{expr.Eq("context.via", "web")}, Fields: schema.AllFields()},
 		},
 	})
 
@@ -630,7 +630,7 @@ func TestEngineRevisionAndSnapshotAccessors(t *testing.T) {
 	store.SetPrincipal(spi.PrincipalRecord{ID: "root", Status: spi.StatusActive, BreakGlass: true})
 	store.SetPrincipal(spi.PrincipalRecord{ID: "disabled", Status: spi.StatusDisabled})
 	store.SetPrincipal(spi.PrincipalRecord{ID: "alice", Status: spi.StatusActive})
-	store.AddGrant("", "alice", spi.Grant{ID: "g-1", Source: spi.GrantDirect, Rules: []spi.Rule{{Effect: spi.EffectAllow, Actions: []string{"svc.show"}}}})
+	store.AddGrant("", "alice", spi.Grant{ID: "g-1", Source: spi.GrantDirect, Rules: []spi.Rule{{Effect: spi.EffectAllow, Actions: []string{"svc.show"}, Fields: schema.AllFields()}}})
 	revBefore, _ := store.Revision(context.Background(), "")
 	store.BumpRevision("")
 	_ = revBefore

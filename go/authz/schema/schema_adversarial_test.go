@@ -113,12 +113,12 @@ func TestActionPatternAdversarialBoundaries(t *testing.T) {
 
 func TestFieldSetAdditionalOperations(t *testing.T) {
 	all := schema.AllFields()
-	if all.Slice() != nil {
-		t.Fatal("AllFields().Slice() must be nil")
+	if !all.All || all.List != nil {
+		t.Fatal("AllFields must have All=true and nil List")
 	}
 	s := schema.SomeFields("b", "", "a", "b")
-	if !slices.Equal(s.Slice(), []string{"a", "b"}) {
-		t.Fatalf("unexpected Slice: %v", s.Slice())
+	if !slices.Equal(s.List, []string{"a", "b"}) {
+		t.Fatalf("unexpected List: %v", s.List)
 	}
 	if !s.Allows("a") || s.Allows("z") {
 		t.Fatal("Allows failed")
@@ -137,9 +137,6 @@ func TestFieldSetAdditionalOperations(t *testing.T) {
 	}
 	if schema.SomeFields("a").Covers(schema.SomeFields("a", "b")) {
 		t.Fatal("subset must not cover superset")
-	}
-	if !schema.FieldSetFromRule([]string{"x", "y"}).Equal(schema.SomeFields("x", "y")) {
-		t.Fatal("FieldSetFromRule non-empty failed")
 	}
 }
 

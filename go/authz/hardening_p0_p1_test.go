@@ -29,8 +29,8 @@ func TestP0_1_DelegationCannotLaunderContextDeny(t *testing.T) {
 		ID:     "g-allow",
 		Source: spi.GrantDirect,
 		Rules: []spi.Rule{
-			{Effect: spi.EffectAllow, Actions: []string{"doc.read"}},
-			{Effect: spi.EffectDeny, Actions: []string{"doc.read"}, When: []expr.Cond{expr.Eq("context.via", "https")}},
+			{Effect: spi.EffectAllow, Actions: []string{"doc.read"}, Fields: schema.AllFields()},
+			{Effect: spi.EffectDeny, Actions: []string{"doc.read"}, When: []expr.Cond{expr.Eq("context.via", "https")}, Fields: schema.AllFields()},
 		},
 	})
 
@@ -42,7 +42,7 @@ func TestP0_1_DelegationCannotLaunderContextDeny(t *testing.T) {
 
 	// 1. Unrestricted delegation must be REJECTED (would bypass Deny on https).
 	if err := eng.AuthorizeDelegation(ctx, alice, authz.DelegationRequest{
-		Rules: []spi.Rule{{Effect: spi.EffectAllow, Actions: []string{"doc.read"}}},
+		Rules: []spi.Rule{{Effect: spi.EffectAllow, Actions: []string{"doc.read"}, Fields: schema.AllFields()}},
 	}); err == nil {
 		t.Fatal("delegation without excluding https must be denied")
 	}
@@ -106,7 +106,7 @@ func TestP0_2_DelegationScopeEnforcementTreeAndMatrix(t *testing.T) {
 	store.SetPrincipal(spi.PrincipalRecord{ID: "org-with-hr-deny", Status: spi.StatusActive})
 	store.SetPrincipal(spi.PrincipalRecord{ID: "mem-lead", Status: spi.StatusActive})
 
-	allowRule := []spi.Rule{{Effect: spi.EffectAllow, Actions: []string{"doc.read"}}}
+	allowRule := []spi.Rule{{Effect: spi.EffectAllow, Actions: []string{"doc.read"}, Fields: schema.AllFields()}}
 
 	// dept-lead: Allow on dept:eng (Downward)
 	store.AddGrant(authz.DefaultTenant, "dept-lead", spi.Grant{
@@ -135,7 +135,7 @@ func TestP0_2_DelegationScopeEnforcementTreeAndMatrix(t *testing.T) {
 		Source:      spi.GrantDirect,
 		Scopes:      []scope.Ref{hrDept},
 		Inheritance: scope.InheritExactOnly,
-		Rules:       []spi.Rule{{Effect: spi.EffectDeny, Actions: []string{"doc.read"}}},
+		Rules:       []spi.Rule{{Effect: spi.EffectDeny, Actions: []string{"doc.read"}, Fields: schema.AllFields()}},
 	})
 	// mem-lead: role via OrgResolver.Memberships at dept:eng
 	store.SetRole(authz.DefaultTenant, "reader", allowRule...)
@@ -242,7 +242,7 @@ func TestP0_2_DelegationScopeEnforcementTreeAndMatrix(t *testing.T) {
 		ID:     "g-m-deny",
 		Source: spi.GrantDirect,
 		Scopes: []scope.Ref{shared},
-		Rules:  []spi.Rule{{Effect: spi.EffectDeny, Actions: []string{"doc.read"}}},
+		Rules:  []spi.Rule{{Effect: spi.EffectDeny, Actions: []string{"doc.read"}, Fields: schema.AllFields()}},
 	})
 	mEng, err := authz.New(
 		authz.WithRegistry(reg),
@@ -501,7 +501,7 @@ func TestP1_4_StillValidWithoutRevisionStoreFailsClosed(t *testing.T) {
 	store.AddGrant(authz.DefaultTenant, "alice", spi.Grant{
 		ID:     "g1",
 		Source: spi.GrantDirect,
-		Rules:  []spi.Rule{{Effect: spi.EffectAllow, Actions: []string{"doc.read"}}},
+		Rules:  []spi.Rule{{Effect: spi.EffectAllow, Actions: []string{"doc.read"}, Fields: schema.AllFields()}},
 	})
 
 	// Configure ONLY PolicyStore (no Transactor, no RevisionStore).

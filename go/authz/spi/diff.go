@@ -6,10 +6,12 @@ import (
 	"strings"
 
 	"github.com/A1rcreach/air-kit/go/authz/expr"
+	"github.com/A1rcreach/air-kit/go/authz/schema"
 )
 
 // CanonicalRules returns a deterministic, normalized copy of rules with sorted
-// actions, fields, canonicalized conditions, and deterministic rule ordering.
+// actions, canonicalized fields, canonicalized conditions, and deterministic
+// rule ordering.
 func CanonicalRules(rules []Rule) []Rule {
 	type keyedRule struct {
 		rule Rule
@@ -20,7 +22,7 @@ func CanonicalRules(rules []Rule) []Rule {
 		nr := Rule{
 			Effect:  r.Effect,
 			Actions: uniqueSortedStrings(r.Actions),
-			Fields:  uniqueSortedStrings(r.Fields),
+			Fields:  canonicalFieldSet(r.Fields),
 		}
 		if len(r.When) > 0 {
 			type keyedCond struct {
@@ -105,12 +107,31 @@ func ruleKey(r Rule) string {
 	var b strings.Builder
 	expr.AppendStringKey(&b, string(r.Effect))
 	expr.AppendStringsKey(&b, r.Actions)
-	expr.AppendStringsKey(&b, r.Fields)
+	appendFieldSetKey(&b, r.Fields)
 	expr.AppendStringKey(&b, strconv.Itoa(len(r.When)))
 	for _, c := range r.When {
 		expr.AppendKey(&b, c)
 	}
 	return b.String()
+}
+
+func appendFieldSetKey(b *strings.Builder, f schema.FieldSet) {
+	if f.All {
+		b.WriteByte('A')
+		return
+	}
+	b.WriteByte('L')
+	expr.AppendStringsKey(b, f.List)
+}
+
+func canonicalFieldSet(f schema.FieldSet) schema.FieldSet {
+	if f.All {
+		return schema.AllFields()
+	}
+	if len(f.List) == 0 {
+		return schema.NoFields()
+	}
+	return schema.SomeFields(f.List...)
 }
 
 // pairKey encodes (action, constraint) injectively so actions containing any
