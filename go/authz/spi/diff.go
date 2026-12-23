@@ -1,8 +1,8 @@
 package spi
 
 import (
-	"encoding/json"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/A1rcreach/air-kit/go/authz/expr"
@@ -30,8 +30,7 @@ func CanonicalRules(rules []Rule) []Rule {
 			conds := make([]keyedCond, len(r.When))
 			for i, c := range r.When {
 				cc := expr.Canonical(c)
-				b, _ := json.Marshal(cc)
-				conds[i] = keyedCond{cond: cc, key: string(b)}
+				conds[i] = keyedCond{cond: cc, key: expr.Key(cc)}
 			}
 			slices.SortFunc(conds, func(a, b keyedCond) int {
 				return strings.Compare(a.key, b.key)
@@ -65,7 +64,7 @@ func flattenPairs(rules []Rule) map[string]Rule {
 	for _, r := range CanonicalRules(rules) {
 		constraint := ruleKey(Rule{Effect: r.Effect, When: r.When, Fields: r.Fields})
 		for _, act := range r.Actions {
-			out[act+"\x00"+constraint] = Rule{
+			out[pairKey(act, constraint)] = Rule{
 				Effect:  r.Effect,
 				Actions: []string{act},
 				When:    r.When,
@@ -82,7 +81,7 @@ func regroupPairs(a, b map[string]Rule) []Rule {
 		if _, exists := b[k]; exists {
 			continue
 		}
-		constraint := k[strings.IndexByte(k, 0)+1:]
+		constraint := pairConstraint(k)
 		if existing, ok := byConstraint[constraint]; ok {
 			existing.Actions = append(existing.Actions, item.Actions[0])
 		} else {
@@ -101,9 +100,33 @@ func regroupPairs(a, b map[string]Rule) []Rule {
 	return CanonicalRules(out)
 }
 
+// ruleKey returns a deterministic, injective, reflection-free encoding of r.
 func ruleKey(r Rule) string {
-	b, _ := json.Marshal(r)
-	return string(b)
+	var b strings.Builder
+	expr.AppendStringKey(&b, string(r.Effect))
+	expr.AppendStringsKey(&b, r.Actions)
+	expr.AppendStringsKey(&b, r.Fields)
+	expr.AppendStringKey(&b, strconv.Itoa(len(r.When)))
+	for _, c := range r.When {
+		expr.AppendKey(&b, c)
+	}
+	return b.String()
+}
+
+// pairKey encodes (action, constraint) injectively so actions containing any
+// byte (including NUL) can never collide with another pair.
+func pairKey(action, constraint string) string {
+	var b strings.Builder
+	expr.AppendStringKey(&b, action)
+	b.WriteString(constraint)
+	return b.String()
+}
+
+// pairConstraint extracts the constraint suffix written by pairKey.
+func pairConstraint(k string) string {
+	colon := strings.IndexByte(k, ':')
+	n, _ := strconv.Atoi(k[:colon])
+	return k[colon+1+n:]
 }
 
 func uniqueSortedStrings(in []string) []string {

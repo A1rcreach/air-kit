@@ -6,9 +6,9 @@
 package expr
 
 import (
-	"encoding/json"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -431,10 +431,128 @@ func Canonical(c Cond) Cond {
 	}
 }
 
-// Key returns a deterministic canonical JSON encoding of c for deduplication and diffing.
+// Key returns a deterministic, injective canonical encoding of c for
+// deduplication and diffing. The encoding is produced by AppendKey without
+// reflection and is independent of JSON formatting.
 func Key(c Cond) string {
-	b, _ := json.Marshal(Canonical(c))
-	return string(b)
+	var b strings.Builder
+	AppendKey(&b, Canonical(c))
+	return b.String()
+}
+
+// AppendKey appends a deterministic, injective encoding of c to b.
+//
+// Every node encodes all of its fields in a fixed order with explicit
+// presence tags, followed by self-delimiting operands: strings are
+// length-prefixed ("<len>:<bytes>"), literal presence is explicit, integers are terminated by ';', and slices are prefixed by their
+// element count. Consequently any two distinct condition trees (including
+// operands containing NUL, quotes, commas, or invalid UTF-8) produce distinct
+// encodings, and nil and empty slices encode identically, matching their
+// semantic equivalence.
+func AppendKey(b *strings.Builder, c Cond) {
+	// Fixed field order with explicit presence flags keeps the encoding
+	// injective even for structurally invalid nodes that set several operators.
+	appendCondList(b, c.All)
+	appendCondList(b, c.Any)
+	if c.Not != nil {
+		b.WriteByte('n')
+		AppendKey(b, *c.Not)
+	} else {
+		b.WriteByte('-')
+	}
+	appendOptCmp(b, 'e', c.Eq)
+	appendOptCmp(b, 'N', c.Ne)
+	appendOptCmp(b, 'p', c.Prefix)
+	appendOptIn(b, 'i', c.In)
+	appendOptCmp(b, 'l', c.Lt)
+	appendOptCmp(b, 'g', c.Gt)
+	appendOptCmp(b, 'L', c.Le)
+	appendOptCmp(b, 'G', c.Ge)
+	AppendStringKey(b, c.Exists)
+	appendOptCmp(b, 'c', c.Contains)
+	appendOptIn(b, 'I', c.Intersects)
+}
+
+func appendOptCmp(b *strings.Builder, tag byte, cmp *Cmp) {
+	if cmp == nil {
+		b.WriteByte('-')
+		return
+	}
+	b.WriteByte(tag)
+	appendCmp(b, cmp)
+}
+
+func appendOptIn(b *strings.Builder, tag byte, cmp *InCmp) {
+	if cmp == nil {
+		b.WriteByte('-')
+		return
+	}
+	b.WriteByte(tag)
+	appendInCmp(b, cmp)
+}
+
+// AppendStringKey appends s in length-prefixed form ("<len>:<bytes>"), which is
+// injective for arbitrary byte contents.
+func AppendStringKey(b *strings.Builder, s string) {
+	var buf [20]byte
+	b.Write(strconv.AppendInt(buf[:0], int64(len(s)), 10))
+	b.WriteByte(':')
+	b.WriteString(s)
+}
+
+// AppendStringsKey appends a count-prefixed, length-prefixed encoding of a
+// string slice.
+func AppendStringsKey(b *strings.Builder, list []string) {
+	appendCount(b, len(list))
+	for _, s := range list {
+		AppendStringKey(b, s)
+	}
+}
+
+func appendCount(b *strings.Builder, n int) {
+	var buf [20]byte
+	b.Write(strconv.AppendInt(buf[:0], int64(n), 10))
+	b.WriteByte(';')
+}
+
+func appendCondList(b *strings.Builder, list []Cond) {
+	appendCount(b, len(list))
+	for _, child := range list {
+		AppendKey(b, child)
+	}
+}
+
+func appendCmp(b *strings.Builder, cmp *Cmp) {
+	appendExpr(b, cmp.Left)
+	appendExpr(b, cmp.Right)
+}
+
+func appendInCmp(b *strings.Builder, cmp *InCmp) {
+	appendExpr(b, cmp.Left)
+	AppendStringsKey(b, cmp.Right)
+}
+
+func appendExpr(b *strings.Builder, e Expr) {
+	var buf [20]byte
+	b.WriteByte('(')
+	AppendStringKey(b, e.Ref)
+	if e.Str != nil {
+		b.WriteByte('s')
+		AppendStringKey(b, *e.Str)
+	}
+	if e.Int != nil {
+		b.WriteByte('i')
+		b.Write(strconv.AppendInt(buf[:0], *e.Int, 10))
+		b.WriteByte(';')
+	}
+	if e.Bool != nil {
+		if *e.Bool {
+			b.WriteString("bt")
+		} else {
+			b.WriteString("bf")
+		}
+	}
+	b.WriteByte(')')
 }
 
 func uniqueSortedStrings(in []string) []string {
@@ -454,8 +572,9 @@ func canonicalSlice(in []Cond) []Cond {
 	items := make([]keyed, len(in))
 	for i, x := range in {
 		c := Canonical(x)
-		b, _ := json.Marshal(c)
-		items[i] = keyed{cond: c, key: string(b)}
+		var b strings.Builder
+		AppendKey(&b, c)
+		items[i] = keyed{cond: c, key: b.String()}
 	}
 	slices.SortFunc(items, func(a, b keyed) int {
 		return strings.Compare(a.key, b.key)
