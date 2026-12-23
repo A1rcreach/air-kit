@@ -24,7 +24,7 @@ func TestRuleJSONRequiresFields(t *testing.T) {
 	if err := json.Unmarshal([]byte(`{"effect":"allow","actions":["doc.read"],"fields":{"all":true}}`), &r); err != nil {
 		t.Fatalf("explicit all fields: %v", err)
 	}
-	if !r.Fields.All {
+	if !r.Fields.IsAll() {
 		t.Fatalf("want AllFields, got %+v", r.Fields)
 	}
 

@@ -1,6 +1,7 @@
-// Package authztest provides thread-safe in-memory SPI implementations,
-// fixture builders, and assertion helpers for testing applications built on air-authz.
-package authztest
+// Package memory provides concurrency-safe in-memory SPI implementations
+// (Store and Relations) suitable for embedded/static policies, prototypes, and
+// tests without importing package testing.
+package memory
 
 import (
 	"context"
@@ -13,9 +14,9 @@ import (
 	"github.com/A1rcreach/air-kit/go/authz/spi"
 )
 
-// MemoryStore is a concurrency-safe in-memory implementation of spi.ReadView
-// and spi.Transactor with call counters for verifying O(1) StillValid fast paths.
-type MemoryStore struct {
+// Store is a concurrency-safe in-memory implementation of spi.ReadView and
+// spi.Transactor with call counters for verifying O(1) StillValid fast paths.
+type Store struct {
 	mu         sync.RWMutex
 	revisions  map[string]int64
 	principals map[string]map[string]spi.PrincipalRecord // tenant -> subjectID -> record
@@ -28,9 +29,9 @@ type MemoryStore struct {
 	roleCalls      atomic.Int64
 }
 
-// NewMemoryStore creates an empty MemoryStore.
-func NewMemoryStore() *MemoryStore {
-	return &MemoryStore{
+// NewStore creates an empty in-memory Store.
+func NewStore() *Store {
+	return &Store{
 		revisions:  make(map[string]int64),
 		principals: make(map[string]map[string]spi.PrincipalRecord),
 		grants:     make(map[string]map[string][]spi.Grant),
@@ -46,7 +47,7 @@ func normTenant(tenant string) string {
 }
 
 // SetPrincipal registers or replaces a principal record and bumps the tenant revision.
-func (s *MemoryStore) SetPrincipal(rec spi.PrincipalRecord) *MemoryStore {
+func (s *Store) SetPrincipal(rec spi.PrincipalRecord) *Store {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	t := normTenant(rec.Tenant)
@@ -64,7 +65,7 @@ func (s *MemoryStore) SetPrincipal(rec spi.PrincipalRecord) *MemoryStore {
 }
 
 // AddGrant appends a grant to subjectID within tenant and bumps the tenant revision.
-func (s *MemoryStore) AddGrant(tenant, subjectID string, g spi.Grant) *MemoryStore {
+func (s *Store) AddGrant(tenant, subjectID string, g spi.Grant) *Store {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	t := normTenant(tenant)
@@ -80,7 +81,7 @@ func (s *MemoryStore) AddGrant(tenant, subjectID string, g spi.Grant) *MemorySto
 }
 
 // ClearGrants removes all grants of subjectID within tenant and bumps the tenant revision.
-func (s *MemoryStore) ClearGrants(tenant, subjectID string) *MemoryStore {
+func (s *Store) ClearGrants(tenant, subjectID string) *Store {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	t := normTenant(tenant)
@@ -92,7 +93,7 @@ func (s *MemoryStore) ClearGrants(tenant, subjectID string) *MemoryStore {
 }
 
 // SetRole sets a role's active rule version within tenant and bumps the tenant revision.
-func (s *MemoryStore) SetRole(tenant, role string, rules ...spi.Rule) *MemoryStore {
+func (s *Store) SetRole(tenant, role string, rules ...spi.Rule) *Store {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	t := normTenant(tenant)
@@ -110,7 +111,7 @@ func (s *MemoryStore) SetRole(tenant, role string, rules ...spi.Rule) *MemorySto
 }
 
 // BumpRevision manually increments tenant's authorization revision.
-func (s *MemoryStore) BumpRevision(tenant string) int64 {
+func (s *Store) BumpRevision(tenant string) int64 {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	t := normTenant(tenant)
@@ -119,113 +120,118 @@ func (s *MemoryStore) BumpRevision(tenant string) int64 {
 }
 
 // ResetCounters resets all SPI call counters to zero.
-func (s *MemoryStore) ResetCounters() {
+func (s *Store) ResetCounters() {
 	s.revCalls.Store(0)
 	s.principalCalls.Store(0)
 	s.grantsCalls.Store(0)
 	s.roleCalls.Store(0)
 }
 
-func (s *MemoryStore) RevisionCalls() int64    { return s.revCalls.Load() }
-func (s *MemoryStore) PrincipalCalls() int64   { return s.principalCalls.Load() }
-func (s *MemoryStore) GrantsCalls() int64      { return s.grantsCalls.Load() }
-func (s *MemoryStore) RoleVersionCalls() int64 { return s.roleCalls.Load() }
+func (s *Store) RevisionCalls() int64    { return s.revCalls.Load() }
+func (s *Store) PrincipalCalls() int64   { return s.principalCalls.Load() }
+func (s *Store) GrantsCalls() int64      { return s.grantsCalls.Load() }
+func (s *Store) RoleVersionCalls() int64 { return s.roleCalls.Load() }
 
 // Read implements spi.Transactor.
-func (s *MemoryStore) Read(_ context.Context, fn func(spi.ReadView) error) error {
+func (s *Store) Read(_ context.Context, fn func(spi.ReadView) error) error {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
 	return fn(s)
 }
 
 // Revision implements spi.RevisionStore.
-func (s *MemoryStore) Revision(_ context.Context, tenant string) (int64, error) {
+func (s *Store) Revision(_ context.Context, tenant string) (int64, error) {
 	s.revCalls.Add(1)
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	return s.revisions[normTenant(tenant)], nil
+	t := normTenant(tenant)
+	return s.revisions[t], nil
 }
 
 // GetPrincipal implements spi.PrincipalProvider.
-func (s *MemoryStore) GetPrincipal(_ context.Context, tenant, subjectID string) (spi.PrincipalRecord, error) {
+func (s *Store) GetPrincipal(_ context.Context, tenant, subjectID string) (spi.PrincipalRecord, error) {
 	s.principalCalls.Add(1)
-	s.mu.RLock()
-	defer s.mu.RUnlock()
 	t := normTenant(tenant)
-	rec, ok := s.principals[t][subjectID]
-	if !ok {
-		return spi.PrincipalRecord{}, spi.ErrNotFound
+	if m := s.principals[t]; m != nil {
+		if rec, ok := m[subjectID]; ok {
+			rec.Groups = slices.Clone(rec.Groups)
+			rec.Attrs = maps.Clone(rec.Attrs)
+			rec.IntAttrs = maps.Clone(rec.IntAttrs)
+			rec.BoolAttrs = maps.Clone(rec.BoolAttrs)
+			return rec, nil
+		}
 	}
-	rec.Groups = slices.Clone(rec.Groups)
-	rec.Attrs = maps.Clone(rec.Attrs)
-	return rec, nil
+	return spi.PrincipalRecord{}, spi.ErrNotFound
 }
 
 // GrantsOf implements spi.PolicyStore.
-func (s *MemoryStore) GrantsOf(_ context.Context, tenant, subjectID string) ([]spi.Grant, error) {
+func (s *Store) GrantsOf(_ context.Context, tenant, subjectID string) ([]spi.Grant, error) {
 	s.grantsCalls.Add(1)
-	s.mu.RLock()
-	defer s.mu.RUnlock()
 	t := normTenant(tenant)
-	return slices.Clone(s.grants[t][subjectID]), nil
+	if m := s.grants[t]; m != nil {
+		return slices.Clone(m[subjectID]), nil
+	}
+	return nil, nil
 }
 
 // RoleVersions implements spi.PolicyStore.
-func (s *MemoryStore) RoleVersions(_ context.Context, tenant string, roles []string) ([]spi.RoleVersion, error) {
+func (s *Store) RoleVersions(_ context.Context, tenant string, roles []string) ([]spi.RoleVersion, error) {
 	s.roleCalls.Add(1)
-	s.mu.RLock()
-	defer s.mu.RUnlock()
 	t := normTenant(tenant)
+	m := s.roles[t]
+	if m == nil {
+		return nil, nil
+	}
 	out := make([]spi.RoleVersion, 0, len(roles))
 	for _, r := range roles {
-		if rv, ok := s.roles[t][r]; ok {
-			out = append(out, rv)
+		if v, ok := m[r]; ok {
+			v.Rules = slices.Clone(v.Rules)
+			out = append(out, v)
 		}
 	}
 	return out, nil
 }
 
-// MemoryRelations is a thread-safe in-memory spi.RelationResolver.
-type MemoryRelations struct {
+// Relations is a concurrency-safe in-memory spi.RelationResolver.
+type Relations struct {
 	mu   sync.RWMutex
-	rels map[relKey]struct{}
+	rels map[relKey]bool
 }
 
 type relKey struct {
-	tenant       string
-	subjectID    string
-	relation     string
-	resourceType string
-	resourceID   string
+	tenant   string
+	subject  string
+	relation string
+	resType  string
+	resID    string
 }
 
-// NewMemoryRelations creates an empty MemoryRelations resolver.
-func NewMemoryRelations() *MemoryRelations {
-	return &MemoryRelations{rels: make(map[relKey]struct{})}
+// NewRelations creates an empty Relations resolver.
+func NewRelations() *Relations {
+	return &Relations{rels: make(map[relKey]bool)}
 }
 
 // Add registers a relation tuple.
-func (m *MemoryRelations) Add(tenant, subjectID, relation, resourceType, resourceID string) *MemoryRelations {
+func (m *Relations) Add(tenant, subjectID, relation, resourceType, resourceID string) *Relations {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.rels[relKey{
-		tenant:       normTenant(tenant),
-		subjectID:    subjectID,
-		relation:     relation,
-		resourceType: resourceType,
-		resourceID:   resourceID,
-	}] = struct{}{}
+		tenant:   normTenant(tenant),
+		subject:  subjectID,
+		relation: relation,
+		resType:  resourceType,
+		resID:    resourceID,
+	}] = true
 	return m
 }
 
 // HasRelation implements spi.RelationResolver.
-func (m *MemoryRelations) HasRelation(_ context.Context, tenant, subjectID, relation, resourceType, resourceID string) (bool, error) {
+func (m *Relations) HasRelation(_ context.Context, tenant, subjectID, relation, resourceType, resourceID string) (bool, error) {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
-	_, ok := m.rels[relKey{
-		tenant:       normTenant(tenant),
-		subjectID:    subjectID,
-		relation:     relation,
-		resourceType: resourceType,
-		resourceID:   resourceID,
-	}]
-	return ok, nil
+	return m.rels[relKey{
+		tenant:   normTenant(tenant),
+		subject:  subjectID,
+		relation: relation,
+		resType:  resourceType,
+		resID:    resourceID,
+	}], nil
 }

@@ -90,8 +90,11 @@ func (e *Engine) AuthorizeDelegationInTx(ctx context.Context, view spi.ReadView,
 	}
 	requirePlatform := req.Platform || (e.tenantMode == MultiTenant && targetTenant != callerTenant)
 
-	// Validate all requested rule conditions and actions first.
-	for _, ru := range req.Rules {
+	// Validate all requested rules, conditions, and actions first.
+	for i, ru := range req.Rules {
+		if err := ru.Validate(); err != nil {
+			return &DelegationError{Detail: fmt.Sprintf("invalid rule %d: %v", i, err)}
+		}
 		for _, c := range ru.When {
 			if err := expr.CheckWith(c, e.checkOpts); err != nil {
 				return &DelegationError{Detail: "invalid condition: " + err.Error()}
@@ -218,6 +221,12 @@ func (e *Engine) AuthorizeDelegationInTx(ctx context.Context, view spi.ReadView,
 			}
 			fillRoles(allowGrants)
 			fillRoles(denyGrants)
+		}
+		if err := validateGrantRules(allowGrants); err != nil {
+			return &DelegationError{Detail: "invalid caller grant: " + err.Error()}
+		}
+		if err := validateGrantRules(denyGrants); err != nil {
+			return &DelegationError{Detail: "invalid caller grant: " + err.Error()}
 		}
 	}
 

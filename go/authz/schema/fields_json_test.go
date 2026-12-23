@@ -56,3 +56,43 @@ func TestFieldSetJSONRejects(t *testing.T) {
 		}
 	}
 }
+
+func TestFieldSetZeroValueUnset(t *testing.T) {
+	var zero schema.FieldSet
+	if zero.IsSet() {
+		t.Fatal("zero FieldSet must have IsSet() == false")
+	}
+	if zero.IsAll() {
+		t.Fatal("zero FieldSet must have IsAll() == false")
+	}
+	if !zero.IsEmpty() {
+		t.Fatal("zero FieldSet must have IsEmpty() == true")
+	}
+	if zero.Allows("id") {
+		t.Fatal("zero FieldSet must not allow any field")
+	}
+	if zero.Names() != nil {
+		t.Fatalf("zero FieldSet.Names() = %v, want nil", zero.Names())
+	}
+	if zero.Equal(schema.NoFields()) {
+		t.Fatal("unset zero FieldSet must not equal explicit NoFields()")
+	}
+	if !schema.NoFields().IsSet() {
+		t.Fatal("NoFields() must have IsSet() == true")
+	}
+	// Marshaling unset zero value (e.g. on denied Decision.Fields) must succeed as {"list":[]}.
+	b, err := json.Marshal(zero)
+	if err != nil {
+		t.Fatalf("Marshal zero FieldSet failed: %v", err)
+	}
+	if string(b) != `{"list":[]}` {
+		t.Fatalf("Marshal zero FieldSet = %s, want {\"list\":[]}", b)
+	}
+	// Names() must return a defensive copy.
+	s := schema.SomeFields("a", "b")
+	names := s.Names()
+	names[0] = "mutated"
+	if !s.Allows("a") || s.Allows("mutated") {
+		t.Fatal("mutating Names() return slice must not mutate FieldSet")
+	}
+}

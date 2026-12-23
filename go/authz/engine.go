@@ -52,6 +52,9 @@ func New(opts ...Option) (*Engine, error) {
 	if cfg.transactor == nil && cfg.policyStore == nil {
 		return nil, fmt.Errorf("authz: either WithTransactor or WithPolicyStore is required")
 	}
+	if cfg.transactor != nil && (cfg.policyStore != nil || cfg.principals != nil || cfg.revisions != nil) {
+		return nil, fmt.Errorf("authz: WithTransactor cannot be combined with WithPolicyStore, WithPrincipalProvider, or WithRevisionStore")
+	}
 	return &Engine{
 		tenantMode:         cfg.tenantMode,
 		registry:           cfg.registry,
@@ -482,6 +485,13 @@ func (e *Engine) loadSnapshotInView(
 			}
 			timeline = append(timeline, g)
 		}
+		if err := validateGrantRules(timeline); err != nil {
+			return nil, err
+		}
+	} else {
+		if err := validateGrantRules(materialized); err != nil {
+			return nil, err
+		}
 	}
 
 	grantIDs := make([]string, 0, len(materialized))
@@ -615,4 +625,15 @@ func mergeUniqueStrings(a, b []string) []string {
 	out = append(out, b...)
 	slices.Sort(out)
 	return slices.Compact(out)
+}
+
+func validateGrantRules(grants []spi.Grant) error {
+	for _, g := range grants {
+		for idx, ru := range g.Rules {
+			if err := ru.Validate(); err != nil {
+				return fmt.Errorf("grant %q rule %d: %w", g.ID, idx, err)
+			}
+		}
+	}
+	return nil
 }

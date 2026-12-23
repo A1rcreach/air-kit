@@ -8,7 +8,7 @@ import (
 
 	"github.com/A1rcreach/air-kit/go/authz"
 	"github.com/A1rcreach/air-kit/go/authz/audit"
-	"github.com/A1rcreach/air-kit/go/authz/authztest"
+	"github.com/A1rcreach/air-kit/go/authz/memory"
 	"github.com/A1rcreach/air-kit/go/authz/expr"
 	"github.com/A1rcreach/air-kit/go/authz/schema"
 	"github.com/A1rcreach/air-kit/go/authz/scope"
@@ -72,10 +72,10 @@ func testRegistry() *schema.Registry {
 
 func TestSingleTenantZeroBoilerplate(t *testing.T) {
 	ctx := context.Background()
-	store := authztest.NewMemoryStore().
+	store := memory.NewStore().
 		SetPrincipal(spi.PrincipalRecord{ID: "alice", Groups: []string{"eng"}}).
-		SetRole("", "reader", authztest.AllowRule("doc.*")).
-		AddGrant("", "alice", authztest.RoleGrant("g1", "reader"))
+		SetRole("", "reader", spi.Allow(schema.AllFields(), "doc.*")).
+		AddGrant("", "alice", spi.RoleGrant("g1", "reader"))
 
 	eng, err := authz.New(
 		authz.WithRegistry(testRegistry()),
@@ -87,25 +87,25 @@ func TestSingleTenantZeroBoilerplate(t *testing.T) {
 	}
 
 	// Anonymous action allowed without principal.
-	authztest.AssertAllowed(t, eng.Decide(ctx, authz.Subject{}, authz.Request{Action: "public.health"}))
+	assertAllowed(t, eng.Decide(ctx, authz.Subject{}, authz.Request{Action: "public.health"}))
 	// Self action requires auth.
-	authztest.AssertDenied(t, eng.Decide(ctx, authz.Subject{}, authz.Request{Action: "account.profile"}), audit.ReasonUnauthenticated)
-	authztest.AssertAllowed(t, eng.Decide(ctx, authz.Subject{ID: "alice"}, authz.Request{Action: "account.profile"}))
+	assertDenied(t, eng.Decide(ctx, authz.Subject{}, authz.Request{Action: "account.profile"}), audit.ReasonUnauthenticated)
+	assertAllowed(t, eng.Decide(ctx, authz.Subject{ID: "alice"}, authz.Request{Action: "account.profile"}))
 	// Internal action only for registered internal principal.
-	authztest.AssertDenied(t, eng.Decide(ctx, authz.Subject{ID: "alice"}, authz.Request{Action: "system.gc"}), audit.ReasonImplicitDeny)
-	authztest.AssertAllowed(t, eng.Decide(ctx, authz.Subject{Internal: "gc-worker"}, authz.Request{Action: "system.gc"}))
+	assertDenied(t, eng.Decide(ctx, authz.Subject{ID: "alice"}, authz.Request{Action: "system.gc"}), audit.ReasonImplicitDeny)
+	assertAllowed(t, eng.Decide(ctx, authz.Subject{Internal: "gc-worker"}, authz.Request{Action: "system.gc"}))
 	// Wildcard allows doc.read, but NOT ExplicitOnly doc.purge!
-	authztest.AssertAllowed(t, eng.Decide(ctx, authz.Subject{ID: "alice"}, authz.Request{Action: "doc.read", Resource: authz.NamedResource("doc", "d1")}))
-	authztest.AssertDenied(t, eng.Decide(ctx, authz.Subject{ID: "alice"}, authz.Request{Action: "doc.purge", Resource: authz.NamedResource("doc", "d1")}), audit.ReasonImplicitDeny)
+	assertAllowed(t, eng.Decide(ctx, authz.Subject{ID: "alice"}, authz.Request{Action: "doc.read", Resource: authz.NamedResource("doc", "d1")}))
+	assertDenied(t, eng.Decide(ctx, authz.Subject{ID: "alice"}, authz.Request{Action: "doc.purge", Resource: authz.NamedResource("doc", "d1")}), audit.ReasonImplicitDeny)
 }
 
 func TestMultiTenantHardIsolationAndPlatformGrant(t *testing.T) {
 	ctx := context.Background()
-	store := authztest.NewMemoryStore().
+	store := memory.NewStore().
 		SetPrincipal(spi.PrincipalRecord{ID: "alice", Tenant: "tenant-a"}).
 		SetPrincipal(spi.PrincipalRecord{ID: "sre", Tenant: "platform"}).
-		AddGrant("tenant-a", "alice", authztest.DirectGrant("g-a", authztest.AllowRule("doc.read"))).
-		AddGrant("platform", "sre", authztest.PlatformGrant("g-plat", authztest.AllowRule("doc.read")))
+		AddGrant("tenant-a", "alice", spi.DirectGrant("g-a", spi.Allow(schema.AllFields(), "doc.read"))).
+		AddGrant("platform", "sre", spi.PlatformGrant("g-plat", spi.Allow(schema.AllFields(), "doc.read")))
 
 	eng, err := authz.New(
 		authz.WithMultiTenant(),
@@ -117,25 +117,25 @@ func TestMultiTenantHardIsolationAndPlatformGrant(t *testing.T) {
 	}
 
 	// Missing tenant on caller -> fail-closed ReasonMissingTenant.
-	authztest.AssertDenied(t, eng.Decide(ctx, authz.Subject{ID: "alice"}, authz.Request{
+	assertDenied(t, eng.Decide(ctx, authz.Subject{ID: "alice"}, authz.Request{
 		Action:   "doc.read",
 		Resource: authz.Resource{Type: "doc", ID: "d1", Tenant: "tenant-a"},
 	}), audit.ReasonMissingTenant)
 
 	// Same tenant -> allowed.
-	authztest.AssertAllowed(t, eng.Decide(ctx, authz.Subject{ID: "alice", Tenant: "tenant-a"}, authz.Request{
+	assertAllowed(t, eng.Decide(ctx, authz.Subject{ID: "alice", Tenant: "tenant-a"}, authz.Request{
 		Action:   "doc.read",
 		Resource: authz.Resource{Type: "doc", ID: "d1", Tenant: "tenant-a"},
 	}))
 
 	// Cross-tenant without Platform grant -> hard denied ReasonCrossTenantDenied.
-	authztest.AssertDenied(t, eng.Decide(ctx, authz.Subject{ID: "alice", Tenant: "tenant-a"}, authz.Request{
+	assertDenied(t, eng.Decide(ctx, authz.Subject{ID: "alice", Tenant: "tenant-a"}, authz.Request{
 		Action:   "doc.read",
 		Resource: authz.Resource{Type: "doc", ID: "d2", Tenant: "tenant-b"},
 	}), audit.ReasonCrossTenantDenied)
 
 	// Explicit PlatformGrant allows cross-tenant access.
-	authztest.AssertAllowed(t, eng.Decide(ctx, authz.Subject{ID: "sre", Tenant: "platform"}, authz.Request{
+	assertAllowed(t, eng.Decide(ctx, authz.Subject{ID: "sre", Tenant: "platform"}, authz.Request{
 		Action:   "doc.read",
 		Resource: authz.Resource{Type: "doc", ID: "d2", Tenant: "tenant-b"},
 	}))
@@ -163,10 +163,10 @@ func TestOrgScopeTreeInheritanceAndExactOnly(t *testing.T) {
 			Inheritance: scope.InheritExactOnly,
 		})
 
-	store := authztest.NewMemoryStore().
+	store := memory.NewStore().
 		SetPrincipal(spi.PrincipalRecord{ID: "alice", Tenant: "acme"}).
 		SetPrincipal(spi.PrincipalRecord{ID: "bob", Tenant: "acme"}).
-		SetRole("acme", "editor", authztest.AllowRule("doc.write"))
+		SetRole("acme", "editor", spi.Allow(schema.AllFields(), "doc.write"))
 
 	eng, err := authz.New(
 		authz.WithMultiTenant(),
@@ -184,26 +184,26 @@ func TestOrgScopeTreeInheritanceAndExactOnly(t *testing.T) {
 
 	// Alice (downward at dept:eng) can write both dept:eng and descendant team:infra, but NOT dept:hr.
 	alice := authz.Subject{ID: "alice", Tenant: "acme"}
-	authztest.AssertAllowed(t, eng.Decide(ctx, alice, authz.Request{Action: "doc.write", Resource: infraDoc}))
-	authztest.AssertAllowed(t, eng.Decide(ctx, alice, authz.Request{Action: "doc.write", Resource: deptDoc}))
-	authztest.AssertDenied(t, eng.Decide(ctx, alice, authz.Request{Action: "doc.write", Resource: hrDoc}), audit.ReasonImplicitDeny)
+	assertAllowed(t, eng.Decide(ctx, alice, authz.Request{Action: "doc.write", Resource: infraDoc}))
+	assertAllowed(t, eng.Decide(ctx, alice, authz.Request{Action: "doc.write", Resource: deptDoc}))
+	assertDenied(t, eng.Decide(ctx, alice, authz.Request{Action: "doc.write", Resource: hrDoc}), audit.ReasonImplicitDeny)
 
 	// Bob (exact-only at dept:eng) can write dept:eng, but NOT descendant team:infra.
 	bob := authz.Subject{ID: "bob", Tenant: "acme"}
-	authztest.AssertAllowed(t, eng.Decide(ctx, bob, authz.Request{Action: "doc.write", Resource: deptDoc}))
-	authztest.AssertDenied(t, eng.Decide(ctx, bob, authz.Request{Action: "doc.write", Resource: infraDoc}), audit.ReasonImplicitDeny)
+	assertAllowed(t, eng.Decide(ctx, bob, authz.Request{Action: "doc.write", Resource: deptDoc}))
+	assertDenied(t, eng.Decide(ctx, bob, authz.Request{Action: "doc.write", Resource: infraDoc}), audit.ReasonImplicitDeny)
 }
 
 func TestMultiAttrSetsQuantifiersAndDenyOverridesRelation(t *testing.T) {
 	ctx := context.Background()
-	rels := authztest.NewMemoryRelations().
+	rels := memory.NewRelations().
 		Add("", "alice", "maintainer", "doc", "d-prod")
 
-	store := authztest.NewMemoryStore().
+	store := memory.NewStore().
 		SetPrincipal(spi.PrincipalRecord{ID: "alice"}).
-		AddGrant("", "alice", authztest.DirectGrant("g1",
-			authztest.AllowRuleWhen([]string{"doc.write"}, expr.Attr("resource.env").In("dev", "staging")),
-			authztest.DenyRuleWhen([]string{"doc.read", "doc.write"}, expr.Attr("resource.tier").Eq("restricted")),
+		AddGrant("", "alice", spi.DirectGrant("g1",
+			spi.Allow(schema.AllFields(), "doc.write").WithWhen(expr.Attr("resource.env").In("dev", "staging")),
+			spi.Deny("doc.read", "doc.write").WithWhen(expr.Attr("resource.tier").Eq("restricted")),
 		))
 
 	eng, err := authz.New(
@@ -218,37 +218,37 @@ func TestMultiAttrSetsQuantifiersAndDenyOverridesRelation(t *testing.T) {
 	alice := authz.Subject{ID: "alice"}
 
 	// Allow uses UNIVERSAL quantifier over AttrSets: moving from dev -> prod fails because second AttrSet is prod.
-	authztest.AssertDenied(t, eng.Decide(ctx, alice, authz.Request{
+	assertDenied(t, eng.Decide(ctx, alice, authz.Request{
 		Action: "doc.write",
 		Resource: authz.Resource{
 			Type: "doc", ID: "d1",
-			AttrSets: []map[string]string{
-				{"env": "dev", "tier": "public"},
-				{"env": "prod", "tier": "public"},
+			States: []authz.State{
+				{Attrs: map[string]string{"env": "dev", "tier": "public"}},
+				{Attrs: map[string]string{"env": "prod", "tier": "public"}},
 			},
 		},
 	}), audit.ReasonImplicitDeny)
 
 	// Moving from dev -> staging succeeds because ALL AttrSets satisfy env in (dev, staging).
-	authztest.AssertAllowed(t, eng.Decide(ctx, alice, authz.Request{
+	assertAllowed(t, eng.Decide(ctx, alice, authz.Request{
 		Action: "doc.write",
 		Resource: authz.Resource{
 			Type: "doc", ID: "d1",
-			AttrSets: []map[string]string{
-				{"env": "dev", "tier": "public"},
-				{"env": "staging", "tier": "public"},
+			States: []authz.State{
+				{Attrs: map[string]string{"env": "dev", "tier": "public"}},
+				{Attrs: map[string]string{"env": "staging", "tier": "public"}},
 			},
 		},
 	}))
 
 	// Deny uses EXISTENTIAL quantifier: if ANY AttrSet is tier=restricted, whole request is denied!
-	authztest.AssertDenied(t, eng.Decide(ctx, alice, authz.Request{
+	assertDenied(t, eng.Decide(ctx, alice, authz.Request{
 		Action: "doc.write",
 		Resource: authz.Resource{
 			Type: "doc", ID: "d1",
-			AttrSets: []map[string]string{
-				{"env": "dev", "tier": "public"},
-				{"env": "staging", "tier": "restricted"},
+			States: []authz.State{
+				{Attrs: map[string]string{"env": "dev", "tier": "public"}},
+				{Attrs: map[string]string{"env": "staging", "tier": "restricted"}},
 			},
 		},
 	}), audit.ReasonExplicitDeny)
@@ -258,29 +258,29 @@ func TestMultiAttrSetsQuantifiersAndDenyOverridesRelation(t *testing.T) {
 		Action: "doc.read",
 		Resource: authz.Resource{
 			Type: "doc", ID: "d-prod",
-			AttrSets: []map[string]string{{"env": "prod", "tier": "public"}},
+			State: authz.State{Attrs: map[string]string{"env": "prod", "tier": "public"}},
 		},
 	})
-	authztest.AssertAllowed(t, dec)
+	assertAllowed(t, dec)
 	if dec.Reason != audit.ReasonRelationAllowed {
 		t.Fatalf("expected ReasonRelationAllowed, got %s", dec.Reason)
 	}
 
 	// Explicit Deny MUST override Relation allowance!
-	authztest.AssertDenied(t, eng.Decide(ctx, alice, authz.Request{
+	assertDenied(t, eng.Decide(ctx, alice, authz.Request{
 		Action: "doc.read",
 		Resource: authz.Resource{
 			Type: "doc", ID: "d-prod",
-			AttrSets: []map[string]string{{"env": "prod", "tier": "restricted"}},
+			State: authz.State{Attrs: map[string]string{"env": "prod", "tier": "restricted"}},
 		},
 	}), audit.ReasonExplicitDeny)
 }
 
 func TestAttenuationAndFieldProjection(t *testing.T) {
 	ctx := context.Background()
-	store := authztest.NewMemoryStore().
+	store := memory.NewStore().
 		SetPrincipal(spi.PrincipalRecord{ID: "alice"}).
-		AddGrant("", "alice", authztest.DirectGrant("g1",
+		AddGrant("", "alice", spi.DirectGrant("g1",
 			spi.Rule{Effect: spi.EffectAllow, Actions: []string{"doc.read"}, Fields: schema.SomeFields("id", "title", "body")},
 		))
 
@@ -310,20 +310,20 @@ func TestAttenuationAndFieldProjection(t *testing.T) {
 		Action: "doc.read",
 		Resource: authz.Resource{
 			Type: "doc", ID: "d1",
-			AttrSets: []map[string]string{{"env": "staging"}},
+			State: authz.State{Attrs: map[string]string{"env": "staging"}},
 		},
 	})
-	authztest.AssertAllowed(t, dec)
+	assertAllowed(t, dec)
 	if !dec.Fields.Equal(schema.SomeFields("id", "title")) {
 		t.Fatalf("expected intersected fields [id title], got %+v", dec.Fields)
 	}
 
 	// Wrong env: denied by attenuation.
-	authztest.AssertDenied(t, eng.Decide(ctx, caller, authz.Request{
+	assertDenied(t, eng.Decide(ctx, caller, authz.Request{
 		Action: "doc.read",
 		Resource: authz.Resource{
 			Type: "doc", ID: "d2",
-			AttrSets: []map[string]string{{"env": "prod"}},
+			State: authz.State{Attrs: map[string]string{"env": "prod"}},
 		},
 	}), audit.ReasonAttenuationDenied)
 }
@@ -332,12 +332,12 @@ func TestStillValidO1FastPathAndTimeTransition(t *testing.T) {
 	ctx := context.Background()
 	clk := &spi.FixedClock{Current: time.Unix(1000, 0)}
 
-	store := authztest.NewMemoryStore().
+	store := memory.NewStore().
 		SetPrincipal(spi.PrincipalRecord{ID: "alice"}).
 		AddGrant("", "alice", spi.Grant{
 			ID:       "temp-grant",
 			Source:   spi.GrantDirect,
-			Rules:    []spi.Rule{authztest.AllowRule("doc.read")},
+			Rules:    []spi.Rule{spi.Allow(schema.AllFields(), "doc.read")},
 			NotAfter: 1100,
 		})
 
@@ -352,7 +352,7 @@ func TestStillValidO1FastPathAndTimeTransition(t *testing.T) {
 
 	req := authz.Request{Action: "doc.read", Resource: authz.NamedResource("doc", "d1")}
 	snap := eng.Snapshot(ctx, authz.Subject{ID: "alice"})
-	authztest.AssertAllowed(t, snap.Decide(ctx, req))
+	assertAllowed(t, snap.Decide(ctx, req))
 	if snap.NextTransitionAt() != 1100 {
 		t.Fatalf("expected NextTransitionAt=1100, got %d", snap.NextTransitionAt())
 	}
@@ -382,10 +382,10 @@ func TestStillValidO1FastPathAndTimeTransition(t *testing.T) {
 
 func TestExplainMatchesDecideAndFilterBatch(t *testing.T) {
 	ctx := context.Background()
-	store := authztest.NewMemoryStore().
+	store := memory.NewStore().
 		SetPrincipal(spi.PrincipalRecord{ID: "alice"}).
-		AddGrant("", "alice", authztest.DirectGrant("g1",
-			authztest.AllowRuleWhen([]string{"doc.read"}, expr.Attr("resource.env").Eq("dev")),
+		AddGrant("", "alice", spi.DirectGrant("g1",
+			spi.Allow(schema.AllFields(), "doc.read").WithWhen(expr.Attr("resource.env").Eq("dev")),
 		))
 
 	eng, err := authz.New(
@@ -399,7 +399,7 @@ func TestExplainMatchesDecideAndFilterBatch(t *testing.T) {
 	snap := eng.Snapshot(ctx, authz.Subject{ID: "alice"})
 
 	// Collection pre-open should succeed because resource.env is TriUnknown in collection mode.
-	authztest.AssertAllowed(t, snap.Decide(ctx, authz.Request{Action: "doc.list", Collection: true}))
+	assertAllowed(t, snap.Decide(ctx, authz.Request{Action: "doc.list", Collection: true}))
 
 	type docItem struct {
 		ID  string
@@ -418,7 +418,7 @@ func TestExplainMatchesDecideAndFilterBatch(t *testing.T) {
 			Resource: authz.Resource{
 				Type:     "doc",
 				ID:       d.ID,
-				AttrSets: []map[string]string{{"env": d.Env}},
+				State: authz.State{Attrs: map[string]string{"env": d.Env}},
 			},
 		}
 	})
@@ -433,7 +433,7 @@ func TestExplainMatchesDecideAndFilterBatch(t *testing.T) {
 			Resource: authz.Resource{
 				Type:     "doc",
 				ID:       it.ID,
-				AttrSets: []map[string]string{{"env": it.Env}},
+				State: authz.State{Attrs: map[string]string{"env": it.Env}},
 			},
 		}
 		d1 := snap.Decide(ctx, req)
@@ -449,7 +449,7 @@ func TestExplainMatchesDecideAndFilterBatch(t *testing.T) {
 
 func TestAuthorizeDelegationInTx(t *testing.T) {
 	ctx := context.Background()
-	store := authztest.NewMemoryStore().
+	store := memory.NewStore().
 		SetPrincipal(spi.PrincipalRecord{ID: "alice"}).
 		AddGrant("", "alice", spi.Grant{
 			ID:     "g-alice",
@@ -531,9 +531,9 @@ func TestAuthorizeDelegationInTx(t *testing.T) {
 
 func TestConcurrencySafety(t *testing.T) {
 	ctx := context.Background()
-	store := authztest.NewMemoryStore().
+	store := memory.NewStore().
 		SetPrincipal(spi.PrincipalRecord{ID: "alice"}).
-		AddGrant("", "alice", authztest.DirectGrant("g1", authztest.AllowRule("doc.read")))
+		AddGrant("", "alice", spi.DirectGrant("g1", spi.Allow(schema.AllFields(), "doc.read")))
 
 	eng, err := authz.New(
 		authz.WithRegistry(testRegistry()),
@@ -570,7 +570,7 @@ func TestCollectionItemActionDenyAndFields(t *testing.T) {
 	reg := schema.NewRegistry()
 	reg.MustRegisterAction(schema.ActionMeta{Name: "svc.list", Mode: schema.ModeAuthorized, Collection: true, ItemAction: "svc.show", DeclaredFields: []string{"items"}})
 	reg.MustRegisterAction(schema.ActionMeta{Name: "svc.show", Mode: schema.ModeAuthorized, DeclaredFields: []string{"name", "state"}})
-	store := authztest.NewMemoryStore()
+	store := memory.NewStore()
 	store.SetPrincipal(spi.PrincipalRecord{ID: "alice", Status: spi.StatusActive})
 	store.SetPrincipal(spi.PrincipalRecord{ID: "bob", Status: spi.StatusActive})
 	store.AddGrant("", "alice", spi.Grant{
@@ -598,7 +598,7 @@ func TestCollectionItemActionDenyAndFields(t *testing.T) {
 	// Alice has svc.show with narrowed fields ["name"]; opening svc.list via ItemAction
 	// must grant AllFields for the collection wrapper itself, not ["name"].
 	dec := eng.Decide(ctx, authz.Subject{ID: "alice"}, authz.Request{Action: "svc.list", Collection: true})
-	if !dec.Allowed || !dec.Fields.All {
+	if !dec.Allowed || !dec.Fields.IsAll() {
 		t.Fatalf("expected collection opened with AllFields, got %+v", dec)
 	}
 
@@ -618,7 +618,7 @@ func TestCollectionItemActionDenyAndFields(t *testing.T) {
 		Collection: true,
 		Context:    authz.Context{Attrs: map[string]string{"via": "cli"}},
 	})
-	if !decBobCLI.Allowed || !decBobCLI.Fields.All {
+	if !decBobCLI.Allowed || !decBobCLI.Fields.IsAll() {
 		t.Fatalf("expected bob cli collection open, got %+v", decBobCLI)
 	}
 }
@@ -626,7 +626,7 @@ func TestCollectionItemActionDenyAndFields(t *testing.T) {
 func TestEngineRevisionAndSnapshotAccessors(t *testing.T) {
 	reg := schema.NewRegistry()
 	reg.MustRegisterAction(schema.ActionMeta{Name: "svc.show", Mode: schema.ModeAuthorized})
-	store := authztest.NewMemoryStore()
+	store := memory.NewStore()
 	store.SetPrincipal(spi.PrincipalRecord{ID: "root", Status: spi.StatusActive, BreakGlass: true})
 	store.SetPrincipal(spi.PrincipalRecord{ID: "disabled", Status: spi.StatusDisabled})
 	store.SetPrincipal(spi.PrincipalRecord{ID: "alice", Status: spi.StatusActive})

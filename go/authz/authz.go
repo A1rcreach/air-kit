@@ -48,28 +48,42 @@ type Subject struct {
 	Attenuations []spi.Attenuation
 }
 
+// State holds one typed attribute snapshot of a Resource (for example the
+// current state of a single resource, or one state in a multi-state update or
+// batch operation).
+type State struct {
+	Attrs     map[string]string
+	IntAttrs  map[string]int64
+	BoolAttrs map[string]bool
+}
+
+// IsEmpty reports whether s carries no attributes of any kind.
+func (s State) IsEmpty() bool {
+	return len(s.Attrs) == 0 && len(s.IntAttrs) == 0 && len(s.BoolAttrs) == 0
+}
+
 // Resource is the business-agnostic target of an authorization request.
 //
-// AttrSets, IntAttrSets, and BoolAttrSets hold every resource state touched by
-// the request (e.g. both current and proposed state on an update, or every item
-// in a batch operation). Within each state i, keys in AttrSets[i] take precedence
-// over top-level Resource.{ID,Type,Owner}, and IntAttrSets[i]/BoolAttrSets[i]
-// take precedence over Resource.{IntAttrs,BoolAttrs}.
+// For single-state requests (the common case), populate the embedded State
+// fields directly (r.Attrs, r.IntAttrs, r.BoolAttrs). For multi-state requests
+// (e.g. current + proposed state on an update, or every item in a batch),
+// populate States and leave the embedded State empty. Populating both State
+// and States is ambiguous and fails closed.
+//
+// Within any evaluated State, string keys "id", "type", and "owner" take
+// precedence over top-level Resource.{ID,Type,Owner}.
 //
 // Allow rules must satisfy EVERY state (universal quantifier); Deny rules reject
 // the entire request if ANY state matches (existential quantifier).
 type Resource struct {
-	Type         string
-	ID           string
-	Tenant       string
-	Owner        string
-	Relations    map[string][]string
-	Scopes       []scope.Ref
-	AttrSets     []map[string]string
-	IntAttrs     map[string]int64
-	BoolAttrs    map[string]bool
-	IntAttrSets  []map[string]int64
-	BoolAttrSets []map[string]bool
+	Type      string
+	ID        string
+	Tenant    string
+	Owner     string
+	Relations map[string][]string
+	Scopes    []scope.Ref
+	State
+	States []State
 }
 
 // NoResource returns an empty resource with no specific target.
@@ -77,40 +91,17 @@ func NoResource() Resource { return Resource{} }
 
 // TypedResource returns a resource representing a resource type without a specific ID.
 func TypedResource(typ string) Resource {
-	return Resource{
-		Type:     typ,
-		AttrSets: []map[string]string{{"type": typ}},
-	}
+	return Resource{Type: typ}
 }
 
 // NamedResource returns a resource with Type and ID bound.
 func NamedResource(typ, id string) Resource {
-	attrs := make(map[string]string, 2)
-	if typ != "" {
-		attrs["type"] = typ
-	}
-	if id != "" {
-		attrs["id"] = id
-	}
-	var sets []map[string]string
-	if len(attrs) > 0 {
-		sets = []map[string]string{attrs}
-	}
-	return Resource{Type: typ, ID: id, AttrSets: sets}
+	return Resource{Type: typ, ID: id}
 }
 
 // OwnedResource returns a named resource with Owner bound.
 func OwnedResource(typ, id, owner string) Resource {
-	r := NamedResource(typ, id)
-	r.Owner = owner
-	if owner != "" {
-		if len(r.AttrSets) == 0 {
-			r.AttrSets = []map[string]string{{"owner": owner}}
-		} else {
-			r.AttrSets[0]["owner"] = owner
-		}
-	}
-	return r
+	return Resource{Type: typ, ID: id, Owner: owner}
 }
 
 // Context carries ambient request context readable by conditions under context.*.

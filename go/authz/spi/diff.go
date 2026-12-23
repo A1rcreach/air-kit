@@ -116,22 +116,30 @@ func ruleKey(r Rule) string {
 }
 
 func appendFieldSetKey(b *strings.Builder, f schema.FieldSet) {
-	if f.All {
+	if f.IsAll() {
 		b.WriteByte('A')
 		return
 	}
+	if !f.IsSet() {
+		b.WriteByte('U')
+		return
+	}
 	b.WriteByte('L')
-	expr.AppendStringsKey(b, f.List)
+	expr.AppendStringsKey(b, f.Names())
 }
 
 func canonicalFieldSet(f schema.FieldSet) schema.FieldSet {
-	if f.All {
+	if !f.IsSet() {
+		return schema.FieldSet{}
+	}
+	if f.IsAll() {
 		return schema.AllFields()
 	}
-	if len(f.List) == 0 {
+	names := f.Names()
+	if len(names) == 0 {
 		return schema.NoFields()
 	}
-	return schema.SomeFields(f.List...)
+	return schema.SomeFields(names...)
 }
 
 // pairKey encodes (action, constraint) injectively so actions containing any

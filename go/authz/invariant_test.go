@@ -7,7 +7,7 @@ import (
 	"testing"
 
 	"github.com/A1rcreach/air-kit/go/authz"
-	"github.com/A1rcreach/air-kit/go/authz/authztest"
+	"github.com/A1rcreach/air-kit/go/authz/memory"
 	"github.com/A1rcreach/air-kit/go/authz/expr"
 	"github.com/A1rcreach/air-kit/go/authz/schema"
 	"github.com/A1rcreach/air-kit/go/authz/scope"
@@ -25,8 +25,8 @@ func TestDifferentialInvariantsMatrix(t *testing.T) {
 	ctx := context.Background()
 	reg := buildSecurityRegistry()
 
-	store := authztest.NewMemoryStore()
-	rels := authztest.NewMemoryRelations()
+	store := memory.NewStore()
+	rels := memory.NewRelations()
 	tree := scope.NewStaticTree()
 	matrix := scope.NewStaticMatrix()
 
@@ -54,9 +54,9 @@ func TestDifferentialInvariantsMatrix(t *testing.T) {
 
 		// Alice: active, scoped role + conditional deny on restricted.
 		store.SetPrincipal(spi.PrincipalRecord{ID: "alice", Tenant: ten, Status: spi.StatusActive, Groups: []string{"eng"}})
-		store.AddGrant(ten, "alice", authztest.RoleGrant("g-role-"+ten, "reader"))
-		store.AddGrant(ten, "alice", authztest.DirectGrant("g-deny-"+ten,
-			authztest.DenyRuleWhen([]string{"doc.*"}, expr.Eq("resource.env", "restricted")),
+		store.AddGrant(ten, "alice", spi.RoleGrant("g-role-"+ten, "reader"))
+		store.AddGrant(ten, "alice", spi.DirectGrant("g-deny-"+ten,
+			spi.Deny("doc.*").WithWhen(expr.Eq("resource.env", "restricted")),
 		))
 		tree.AddMembership(ten, "alice", scope.Membership{
 			At:    scope.Ref{Kind: "dept", ID: "eng"},
@@ -69,7 +69,7 @@ func TestDifferentialInvariantsMatrix(t *testing.T) {
 
 		// Ops: platform grant across tenants.
 		store.SetPrincipal(spi.PrincipalRecord{ID: "ops", Tenant: ten, Status: spi.StatusActive})
-		store.AddGrant(ten, "ops", authztest.PlatformGrant("g-plat-"+ten, spi.Rule{
+		store.AddGrant(ten, "ops", spi.PlatformGrant("g-plat-"+ten, spi.Rule{
 			Effect:  spi.EffectAllow,
 			Actions: []string{"doc.read"},
 			Fields:  schema.SomeFields("id", "title", "body"),
@@ -115,9 +115,9 @@ func TestDifferentialInvariantsMatrix(t *testing.T) {
 			act := actions[rng.Intn(len(actions))]
 			targetTenant := tenants[rng.Intn(len(tenants))]
 			nSets := rng.Intn(3)
-			var attrSets []map[string]string
+			var states []authz.State
 			for range nSets {
-				attrSets = append(attrSets, map[string]string{"env": envs[rng.Intn(len(envs))]})
+				states = append(states, authz.State{Attrs: map[string]string{"env": envs[rng.Intn(len(envs))]}})
 			}
 			owner := ""
 			if rng.Intn(3) == 0 {
@@ -127,12 +127,12 @@ func TestDifferentialInvariantsMatrix(t *testing.T) {
 				Action:     act,
 				Collection: act == "doc.list" || rng.Intn(6) == 0,
 				Resource: authz.Resource{
-					Type:     "doc",
-					ID:       fmt.Sprintf("d%d", rng.Intn(3)+1),
-					Tenant:   targetTenant,
-					Owner:    owner,
-					Scopes:   scopeOptions[rng.Intn(len(scopeOptions))],
-					AttrSets: attrSets,
+					Type:   "doc",
+					ID:     fmt.Sprintf("d%d", rng.Intn(3)+1),
+					Tenant: targetTenant,
+					Owner:  owner,
+					Scopes: scopeOptions[rng.Intn(len(scopeOptions))],
+					States: states,
 				},
 			}
 		}
@@ -144,7 +144,7 @@ func TestDifferentialInvariantsMatrix(t *testing.T) {
 			e, tr := snap.Explain(ctx, req)
 			if d.Allowed != e.Allowed || d.Reason != e.Reason || !d.Fields.Equal(e.Fields) ||
 				d.GrantID != e.GrantID || d.RuleIndex != e.RuleIndex || d.Revision != e.Revision ||
-				d.NextTransitionAt != e.NextTransitionAt {
+				d.ValidUntil != e.ValidUntil {
 				t.Fatalf("scenario %d req %d: Decide != Explain: Decide=%+v Explain=%+v", i, j, d, e)
 			}
 			if tr.Allowed != e.Allowed || tr.Reason != e.Reason {

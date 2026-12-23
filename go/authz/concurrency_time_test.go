@@ -9,7 +9,7 @@ import (
 
 	"github.com/A1rcreach/air-kit/go/authz"
 	"github.com/A1rcreach/air-kit/go/authz/audit"
-	"github.com/A1rcreach/air-kit/go/authz/authztest"
+	"github.com/A1rcreach/air-kit/go/authz/memory"
 	"github.com/A1rcreach/air-kit/go/authz/schema"
 	"github.com/A1rcreach/air-kit/go/authz/spi"
 )
@@ -22,7 +22,7 @@ func TestNanosecondTimeWindowAndStillValidFastPath(t *testing.T) {
 	)
 
 	clock := &spi.FixedClock{Current: time.Unix(tStart, 0).Add(-1 * time.Nanosecond)} // NotBefore - 1ns
-	store := authztest.NewMemoryStore()
+	store := memory.NewStore()
 	store.SetPrincipal(spi.PrincipalRecord{ID: "alice", Status: spi.StatusActive})
 	store.AddGrant("", "alice", spi.Grant{
 		ID:        "g-window",
@@ -51,7 +51,7 @@ func TestNanosecondTimeWindowAndStillValidFastPath(t *testing.T) {
 	if snapBefore.NextTransitionAt() != tStart {
 		t.Fatalf("NextTransitionAt = %d, want %d", snapBefore.NextTransitionAt(), tStart)
 	}
-	authztest.AssertDenied(t, snapBefore.Decide(ctx, req), audit.ReasonImplicitDeny)
+	assertDenied(t, snapBefore.Decide(ctx, req), audit.ReasonImplicitDeny)
 
 	// Fast path on denied snapshot must NOT blindly return Allowed: true!
 	store.ResetCounters()
@@ -100,15 +100,15 @@ func TestNanosecondTimeWindowAndStillValidFastPath(t *testing.T) {
 
 	// 5. Advance +1ns to NotAfter + 1ns: remains denied.
 	clock.Advance(1 * time.Nanosecond)
-	authztest.AssertDenied(t, eng.Decide(ctx, authz.Subject{ID: "alice"}, req), audit.ReasonImplicitDeny)
+	assertDenied(t, eng.Decide(ctx, authz.Subject{ID: "alice"}, req), audit.ReasonImplicitDeny)
 }
 
 func TestHighConcurrencySnapshotAndMutationsRace(t *testing.T) {
 	ctx := context.Background()
-	store := authztest.NewMemoryStore()
+	store := memory.NewStore()
 	store.SetPrincipal(spi.PrincipalRecord{ID: "alice", Tenant: "acme", Status: spi.StatusActive})
-	store.SetRole("acme", "reader", authztest.AllowRule("doc.read"))
-	store.AddGrant("acme", "alice", authztest.RoleGrant("g-role", "reader"))
+	store.SetRole("acme", "reader", spi.Allow(schema.AllFields(), "doc.read"))
+	store.AddGrant("acme", "alice", spi.RoleGrant("g-role", "reader"))
 
 	eng, err := authz.New(
 		authz.WithMultiTenant(),
@@ -160,9 +160,9 @@ func TestHighConcurrencySnapshotAndMutationsRace(t *testing.T) {
 			defer wg.Done()
 			for j := range 40 {
 				if (id+j)%2 == 0 {
-					store.SetRole("acme", "reader", authztest.AllowRule("doc.read"))
+					store.SetRole("acme", "reader", spi.Allow(schema.AllFields(), "doc.read"))
 				} else {
-					store.SetRole("acme", "reader", authztest.AllowRule("doc.read"), authztest.AllowRule("doc.write"))
+					store.SetRole("acme", "reader", spi.Allow(schema.AllFields(), "doc.read"), spi.Allow(schema.AllFields(), "doc.write"))
 				}
 				store.BumpRevision("acme")
 			}

@@ -190,17 +190,14 @@ func (s *Snapshot) appendClockCandidates(req Request, dst []int64) []int64 {
 				dst = c.AppendClockBreakpoints(dst, env, true, s.evalOpts)
 				continue
 			}
-			strSets := req.Resource.AttrSets
-			intSets := req.Resource.IntAttrSets
-			boolSets := req.Resource.BoolAttrSets
-			n := max(len(strSets), len(intSets), len(boolSets))
-			if n == 0 {
-				env.curAttrs, env.curIntAttrs, env.curBoolAttrs = nil, nil, nil
+			states := req.Resource.States
+			if len(states) == 0 {
+				env.curState = &req.Resource.State
 				dst = c.AppendClockBreakpoints(dst, env, false, s.evalOpts)
 				continue
 			}
-			for i := 0; i < n; i++ {
-				env.setCurState(i, strSets, intSets, boolSets)
+			for i := range states {
+				env.curState = &states[i]
 				dst = c.AppendClockBreakpoints(dst, env, false, s.evalOpts)
 			}
 		}

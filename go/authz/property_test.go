@@ -9,7 +9,7 @@ import (
 
 	"github.com/A1rcreach/air-kit/go/authz"
 	"github.com/A1rcreach/air-kit/go/authz/audit"
-	"github.com/A1rcreach/air-kit/go/authz/authztest"
+	"github.com/A1rcreach/air-kit/go/authz/memory"
 	"github.com/A1rcreach/air-kit/go/authz/expr"
 	"github.com/A1rcreach/air-kit/go/authz/schema"
 	"github.com/A1rcreach/air-kit/go/authz/spi"
@@ -48,7 +48,7 @@ func TestPropertyDenyOverrides(t *testing.T) {
 	}
 
 	for i := 0; i < N; i++ {
-		store := authztest.NewMemoryStore()
+		store := memory.NewStore()
 		store.SetPrincipal(spi.PrincipalRecord{ID: "alice", Status: spi.StatusActive})
 
 		nAllows := 1 + rng.Intn(4)
@@ -60,11 +60,11 @@ func TestPropertyDenyOverrides(t *testing.T) {
 				when = []expr.Cond{expr.In("resource.env", pickStrings(rng, envs, 1+rng.Intn(len(envs)))...)}
 			}
 			rule := spi.Rule{Effect: spi.EffectAllow, Actions: []string{act}, When: when, Fields: fs.Clone()}
-			store.AddGrant("", "alice", authztest.DirectGrant(fmt.Sprintf("g-allow-%d", a), rule))
+			store.AddGrant("", "alice", spi.DirectGrant(fmt.Sprintf("g-allow-%d", a), rule))
 		}
 		// Occasional unconditional allow so many requests start permitted.
 		if rng.Intn(3) == 0 {
-			store.AddGrant("", "alice", authztest.DirectGrant("g-wide", authztest.AllowRule("doc.read", "doc.write", "doc.list")))
+			store.AddGrant("", "alice", spi.DirectGrant("g-wide", spi.Allow(schema.AllFields(), "doc.read", "doc.write", "doc.list")))
 		}
 
 		eng, err := authz.New(authz.WithRegistry(reg), authz.WithTransactor(store))
@@ -79,10 +79,10 @@ func TestPropertyDenyOverrides(t *testing.T) {
 			Resource: authz.NamedResource("doc", "d1"),
 			Context:  authz.Context{},
 		}
-		req.Resource.AttrSets = []map[string]string{{"type": "doc", "id": "d1", "env": env}}
+		req.Resource.Attrs = map[string]string{"env": env}
 
 		// Inject a Deny that unconditionally matches this action.
-		store.AddGrant("", "alice", authztest.DirectGrant("g-deny-inject", authztest.DenyRule(action)))
+		store.AddGrant("", "alice", spi.DirectGrant("g-deny-inject", spi.Deny(action)))
 
 		dec := eng.Decide(ctx, authz.Subject{ID: "alice"}, req)
 		if dec.Allowed {
@@ -262,11 +262,11 @@ func TestPropertyAllowUnionMonotonicity(t *testing.T) {
 	}
 
 	for i := 0; i < N; i++ {
-		store := authztest.NewMemoryStore()
+		store := memory.NewStore()
 		store.SetPrincipal(spi.PrincipalRecord{ID: "alice", Status: spi.StatusActive})
 
 		baseRules := randomAllowRules(rng, actions, envs, fieldSets, 1+rng.Intn(3))
-		store.AddGrant("", "alice", authztest.DirectGrant("g-base", baseRules...))
+		store.AddGrant("", "alice", spi.DirectGrant("g-base", baseRules...))
 
 		eng, err := authz.New(authz.WithRegistry(reg), authz.WithTransactor(store))
 		if err != nil {
@@ -280,7 +280,7 @@ func TestPropertyAllowUnionMonotonicity(t *testing.T) {
 		}
 
 		extra := randomAllowRules(rng, actions, envs, fieldSets, 1+rng.Intn(3))
-		store.AddGrant("", "alice", authztest.DirectGrant("g-extra", extra...))
+		store.AddGrant("", "alice", spi.DirectGrant("g-extra", extra...))
 
 		for j, req := range reqs {
 			after := eng.Decide(ctx, authz.Subject{ID: "alice"}, req)
@@ -319,7 +319,7 @@ func randomDocRequests(rng *rand.Rand, actions, envs []string, n int) []authz.Re
 	for i := 0; i < n; i++ {
 		env := envs[rng.Intn(len(envs))]
 		r := authz.NamedResource("doc", fmt.Sprintf("d%d", rng.Intn(3)))
-		r.AttrSets = []map[string]string{{"type": "doc", "id": r.ID, "env": env}}
+		r.Attrs = map[string]string{"env": env}
 		out[i] = authz.Request{Action: actions[rng.Intn(len(actions))], Resource: r}
 	}
 	return out
@@ -353,7 +353,7 @@ func TestPropertyDelegationSoundness(t *testing.T) {
 		clk := &spi.FixedClock{Current: time.Unix(1_700_000_000, 0)}
 		now := clk.Current.Unix()
 
-		store := authztest.NewMemoryStore()
+		store := memory.NewStore()
 		store.SetPrincipal(spi.PrincipalRecord{ID: "holder", Status: spi.StatusActive})
 		store.SetPrincipal(spi.PrincipalRecord{ID: "delegatee", Status: spi.StatusActive})
 
@@ -376,7 +376,7 @@ func TestPropertyDelegationSoundness(t *testing.T) {
 				Fields:  schema.AllFields(),
 			})
 		}
-		hg := authztest.DirectGrant("g-holder", holderRules...)
+		hg := spi.DirectGrant("g-holder", holderRules...)
 		hg.NotBefore, hg.NotAfter = holderNB, holderNA
 		store.AddGrant("", "holder", hg)
 
@@ -384,7 +384,7 @@ func TestPropertyDelegationSoundness(t *testing.T) {
 		wantRules := randomAllowRules(rng, actions, envs, fieldSets, 1+rng.Intn(2))
 		// Narrow fields relative to All when holder has All — still valid attenuation.
 		for j := range wantRules {
-			if wantRules[j].Fields.All && rng.Intn(2) == 0 {
+			if wantRules[j].Fields.IsAll() && rng.Intn(2) == 0 {
 				wantRules[j].Fields = schema.SomeFields("id", "title")
 			}
 		}
@@ -418,7 +418,7 @@ func TestPropertyDelegationSoundness(t *testing.T) {
 				seed, i, holderNB, delNB)
 		}
 
-		dg := authztest.DirectGrant("g-delegatee", wantRules...)
+		dg := spi.DirectGrant("g-delegatee", wantRules...)
 		dg.NotBefore, dg.NotAfter = delNB, delNA
 		store.AddGrant("", "delegatee", dg)
 
@@ -431,7 +431,7 @@ func TestPropertyDelegationSoundness(t *testing.T) {
 			hDec := eng.Decide(ctx, authz.Subject{ID: "holder"}, req)
 			if !hDec.Allowed {
 				t.Fatalf("seed=%d i=%d req=%d: delegation soundness violated: delegatee allowed but holder denied\n  action=%s env=%v\n  wantRules=%v\n  holderRules=%v\n  dDec=%+v hDec=%+v",
-					seed, i, j, req.Action, req.Resource.AttrSets, wantRules, holderRules, dDec, hDec)
+					seed, i, j, req.Action, req.Resource.Attrs, wantRules, holderRules, dDec, hDec)
 			}
 			// Holder fields must cover what the delegatee received.
 			if !hDec.Fields.Covers(dDec.Fields) {

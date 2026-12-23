@@ -4,7 +4,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/A1rcreach/air-kit/go/authz/expr"
 	"github.com/A1rcreach/air-kit/go/authz/schema"
+	"github.com/A1rcreach/air-kit/go/authz/scope"
 	"github.com/A1rcreach/air-kit/go/authz/spi"
 )
 
@@ -27,7 +29,7 @@ func TestClocks(t *testing.T) {
 
 func TestRuleGrantAndAttenuationHelpers(t *testing.T) {
 	rAll := spi.Rule{Effect: spi.EffectAllow, Actions: []string{"doc.*"}, Fields: schema.AllFields()}
-	if !rAll.Fields.All {
+	if !rAll.Fields.IsAll() {
 		t.Fatal("AllFields rule must have All=true")
 	}
 	rZero := spi.Rule{Effect: spi.EffectAllow, Actions: []string{"doc.read"}, Fields: schema.NoFields()}
@@ -73,5 +75,54 @@ func TestRuleGrantAndAttenuationHelpers(t *testing.T) {
 	}
 	if attScoped.AllowsAction("user.delete", false) {
 		t.Fatal("scoped attenuation must reject unlisted action")
+	}
+}
+
+func TestRuleAndGrantConstructors(t *testing.T) {
+	c1 := expr.Eq("resource.env", "prod")
+	c2 := expr.Eq("subject.team", "core")
+	base := spi.Allow(schema.SomeFields("id", "name"), "doc.read")
+	withWhen := base.WithWhen(c1).WithWhen(c2)
+	if len(base.When) != 0 {
+		t.Fatal("WithWhen must not mutate receiver rule")
+	}
+	if len(withWhen.When) != 2 || withWhen.Effect != spi.EffectAllow || !withWhen.Fields.Allows("id") {
+		t.Fatalf("unexpected Allow rule: %+v", withWhen)
+	}
+	if err := withWhen.Validate(); err != nil {
+		t.Fatalf("valid Allow rule failed Validate: %v", err)
+	}
+
+	deny := spi.Deny("doc.delete").WithWhen(c1)
+	if deny.Effect != spi.EffectDeny || !deny.Fields.IsSet() || !deny.Fields.IsEmpty() {
+		t.Fatalf("unexpected Deny rule: %+v", deny)
+	}
+	if err := deny.Validate(); err != nil {
+		t.Fatalf("valid Deny rule failed Validate: %v", err)
+	}
+
+	// Validate rejects unset Fields, empty Actions, invalid Effect.
+	if err := (spi.Rule{Effect: spi.EffectAllow, Actions: []string{"doc.read"}}).Validate(); err == nil {
+		t.Fatal("unset Fields must fail Validate")
+	}
+	if err := (spi.Rule{Effect: spi.EffectAllow, Fields: schema.AllFields()}).Validate(); err == nil {
+		t.Fatal("empty Actions must fail Validate")
+	}
+	if err := (spi.Rule{Actions: []string{"doc.read"}, Fields: schema.AllFields()}).Validate(); err == nil {
+		t.Fatal("empty Effect must fail Validate")
+	}
+
+	ref := scope.Ref{Kind: "dept", ID: "eng"}
+	rg := spi.RoleGrant("g1", "editor", ref).WithWindow(100, 200)
+	if rg.Source != spi.GrantRole || rg.Role != "editor" || len(rg.Scopes) != 1 || rg.NotBefore != 100 || rg.NotAfter != 200 {
+		t.Fatalf("unexpected RoleGrant: %+v", rg)
+	}
+	dg := spi.DirectGrant("g2", base)
+	if dg.Source != spi.GrantDirect || len(dg.Rules) != 1 {
+		t.Fatalf("unexpected DirectGrant: %+v", dg)
+	}
+	pg := spi.PlatformGrant("g3", deny)
+	if pg.Source != spi.GrantPlatform || !pg.Platform || len(pg.Rules) != 1 {
+		t.Fatalf("unexpected PlatformGrant: %+v", pg)
 	}
 }

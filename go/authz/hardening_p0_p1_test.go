@@ -6,7 +6,7 @@ import (
 
 	"github.com/A1rcreach/air-kit/go/authz"
 	"github.com/A1rcreach/air-kit/go/authz/audit"
-	"github.com/A1rcreach/air-kit/go/authz/authztest"
+	"github.com/A1rcreach/air-kit/go/authz/memory"
 	"github.com/A1rcreach/air-kit/go/authz/expr"
 	"github.com/A1rcreach/air-kit/go/authz/schema"
 	"github.com/A1rcreach/air-kit/go/authz/scope"
@@ -23,7 +23,7 @@ func TestP0_1_DelegationCannotLaunderContextDeny(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	store := authztest.NewMemoryStore()
+	store := memory.NewStore()
 	store.SetPrincipal(spi.PrincipalRecord{ID: "alice", Status: spi.StatusActive})
 	store.AddGrant(authz.DefaultTenant, "alice", spi.Grant{
 		ID:     "g-allow",
@@ -49,33 +49,21 @@ func TestP0_1_DelegationCannotLaunderContextDeny(t *testing.T) {
 
 	// 2. Delegating with context.via == "https" must be REJECTED.
 	if err := eng.AuthorizeDelegation(ctx, alice, authz.DelegationRequest{
-		Rules: []spi.Rule{{
-			Effect:  spi.EffectAllow,
-			Actions: []string{"doc.read"},
-			When:    []expr.Cond{expr.Eq("context.via", "https")},
-		}},
+		Rules: []spi.Rule{spi.Allow(schema.AllFields(), "doc.read").WithWhen(expr.Eq("context.via", "https"))},
 	}); err == nil {
 		t.Fatal("delegation for denied context.via=https must be denied")
 	}
 
 	// 3. Delegating with statically disjoint context.via == "unix" must SUCCEED.
 	if err := eng.AuthorizeDelegation(ctx, alice, authz.DelegationRequest{
-		Rules: []spi.Rule{{
-			Effect:  spi.EffectAllow,
-			Actions: []string{"doc.read"},
-			When:    []expr.Cond{expr.Eq("context.via", "unix")},
-		}},
+		Rules: []spi.Rule{spi.Allow(schema.AllFields(), "doc.read").WithWhen(expr.Eq("context.via", "unix"))},
 	}); err != nil {
 		t.Fatalf("statically disjoint context.via=unix should succeed: %v", err)
 	}
 
 	// 4. Delegating with statically disjoint context.via != "https" must SUCCEED.
 	if err := eng.AuthorizeDelegation(ctx, alice, authz.DelegationRequest{
-		Rules: []spi.Rule{{
-			Effect:  spi.EffectAllow,
-			Actions: []string{"doc.read"},
-			When:    []expr.Cond{expr.Ne("context.via", "https")},
-		}},
+		Rules: []spi.Rule{spi.Allow(schema.AllFields(), "doc.read").WithWhen(expr.Ne("context.via", "https"))},
 	}); err != nil {
 		t.Fatalf("statically disjoint context.via!=https should succeed: %v", err)
 	}
@@ -100,7 +88,7 @@ func TestP0_2_DelegationScopeEnforcementTreeAndMatrix(t *testing.T) {
 		SetParent(authz.DefaultTenant, hrDept, org).
 		SetParent(authz.DefaultTenant, infra, engDept)
 
-	store := authztest.NewMemoryStore()
+	store := memory.NewStore()
 	store.SetPrincipal(spi.PrincipalRecord{ID: "dept-lead", Status: spi.StatusActive})
 	store.SetPrincipal(spi.PrincipalRecord{ID: "exact-lead", Status: spi.StatusActive})
 	store.SetPrincipal(spi.PrincipalRecord{ID: "org-with-hr-deny", Status: spi.StatusActive})
@@ -230,7 +218,7 @@ func TestP0_2_DelegationScopeEnforcementTreeAndMatrix(t *testing.T) {
 		AddParent(authz.DefaultTenant, shared, engDept).
 		AddParent(authz.DefaultTenant, shared, proj)
 
-	mStore := authztest.NewMemoryStore()
+	mStore := memory.NewStore()
 	mStore.SetPrincipal(spi.PrincipalRecord{ID: "mat-lead", Status: spi.StatusActive})
 	mStore.AddGrant(authz.DefaultTenant, "mat-lead", spi.Grant{
 		ID:     "g-m-allow",
@@ -259,7 +247,7 @@ func TestP0_2_DelegationScopeEnforcementTreeAndMatrix(t *testing.T) {
 	}
 
 	// Flat (no org hierarchy) exact scope match vs mismatch:
-	fStore := authztest.NewMemoryStore()
+	fStore := memory.NewStore()
 	fStore.SetPrincipal(spi.PrincipalRecord{ID: "flat-u", Status: spi.StatusActive})
 	fStore.AddGrant(authz.DefaultTenant, "flat-u", spi.Grant{
 		ID:     "g-flat",
@@ -317,7 +305,7 @@ func TestP1_2_MembershipAttrsAndTypedIntBoolEval(t *testing.T) {
 			Attrs: map[string]string{"clearance": "secret", "tier": "staff"},
 		})
 
-	store := authztest.NewMemoryStore()
+	store := memory.NewStore()
 	store.SetPrincipal(spi.PrincipalRecord{
 		ID:        "alice",
 		Status:    spi.StatusActive,
@@ -344,7 +332,7 @@ func TestP1_2_MembershipAttrsAndTypedIntBoolEval(t *testing.T) {
 		ID:     "g-typed",
 		Source: spi.GrantDirect,
 		Rules: []spi.Rule{
-			{Effect: spi.EffectAllow, Actions: []string{"doc.edit"}, When: conds},
+			spi.Allow(schema.AllFields(), "doc.edit").WithWhen(conds...),
 		},
 	})
 
@@ -366,9 +354,11 @@ func TestP1_2_MembershipAttrsAndTypedIntBoolEval(t *testing.T) {
 		Resource: authz.Resource{
 			Type:      "doc",
 			ID:        "d1",
-			Scopes:    []scope.Ref{infra},
-			IntAttrs:  map[string]int64{"level": 2},
-			BoolAttrs: map[string]bool{"archived": false},
+			Scopes: []scope.Ref{infra},
+			State: authz.State{
+				IntAttrs:  map[string]int64{"level": 2},
+				BoolAttrs: map[string]bool{"archived": false},
+			},
 		},
 		Context: authz.Context{
 			IntAttrs:  map[string]int64{"risk_score": 10},
@@ -393,18 +383,26 @@ func TestP1_2_MembershipAttrsAndTypedIntBoolEval(t *testing.T) {
 		t.Fatal("missing context.emergency bool must evaluate to TriUnknown and deny")
 	}
 
-	// 4. Multi-state IntAttrSets: state 0 has level=2 (ok), state 1 has level=5 (>3) -> Universal quantifier denies.
+	// 4. Multi-state IntAttrs: state 0 has level=2 (ok), state 1 has level=5 (>3) -> Universal quantifier denies.
 	reqMultiInt := reqOK
-	reqMultiInt.Resource.IntAttrSets = []map[string]int64{{"level": 2}, {"level": 5}}
+	reqMultiInt.Resource.State = authz.State{}
+	reqMultiInt.Resource.States = []authz.State{
+		{IntAttrs: map[string]int64{"level": 2}, BoolAttrs: map[string]bool{"archived": false}},
+		{IntAttrs: map[string]int64{"level": 5}, BoolAttrs: map[string]bool{"archived": false}},
+	}
 	if dec := snap.Decide(ctx, reqMultiInt); dec.Allowed {
-		t.Fatal("Allow must reject when any state in IntAttrSets violates resource.level <= 3")
+		t.Fatal("Allow must reject when any state in States violates resource.level <= 3")
 	}
 
-	// 5. Multi-state BoolAttrSets: state 0 archived=false, state 1 archived=true -> Universal quantifier denies.
+	// 5. Multi-state BoolAttrs: state 0 archived=false, state 1 archived=true -> Universal quantifier denies.
 	reqMultiBool := reqOK
-	reqMultiBool.Resource.BoolAttrSets = []map[string]bool{{"archived": false}, {"archived": true}}
+	reqMultiBool.Resource.State = authz.State{}
+	reqMultiBool.Resource.States = []authz.State{
+		{IntAttrs: map[string]int64{"level": 2}, BoolAttrs: map[string]bool{"archived": false}},
+		{IntAttrs: map[string]int64{"level": 2}, BoolAttrs: map[string]bool{"archived": true}},
+	}
 	if dec := snap.Decide(ctx, reqMultiBool); dec.Allowed {
-		t.Fatal("Allow must reject when any state in BoolAttrSets violates resource.archived == false")
+		t.Fatal("Allow must reject when any state in States violates resource.archived == false")
 	}
 
 	// 6. Delegation with KindBool & KindInt CondCovers:
@@ -412,6 +410,7 @@ func TestP1_2_MembershipAttrsAndTypedIntBoolEval(t *testing.T) {
 		Rules: []spi.Rule{{
 			Effect:  spi.EffectAllow,
 			Actions: []string{"doc.edit"},
+			Fields:  schema.AllFields(),
 			When: []expr.Cond{
 				expr.Eq("subject.clearance", "secret"),
 				expr.Eq("subject.tier", "principal"),
@@ -436,26 +435,15 @@ func TestP1_3_AttrSetsOverrideTopLevelResourceFields(t *testing.T) {
 	reg.MustRegisterAction(schema.ActionMeta{Name: "doc.transfer", Mode: schema.ModeAuthorized})
 	reg.MustRegisterAction(schema.ActionMeta{Name: "doc.delete", Mode: schema.ModeAuthorized})
 
-	store := authztest.NewMemoryStore()
+	store := memory.NewStore()
 	store.SetPrincipal(spi.PrincipalRecord{ID: "alice", Status: spi.StatusActive})
 	store.AddGrant(authz.DefaultTenant, "alice", spi.Grant{
 		ID:     "g-owner",
 		Source: spi.GrantDirect,
 		Rules: []spi.Rule{
-			{
-				Effect:  spi.EffectAllow,
-				Actions: []string{"doc.transfer"},
-				When:    []expr.Cond{expr.EqRef("resource.owner", "subject.id")},
-			},
-			{
-				Effect:  spi.EffectAllow,
-				Actions: []string{"doc.delete"},
-			},
-			{
-				Effect:  spi.EffectDeny,
-				Actions: []string{"doc.delete"},
-				When:    []expr.Cond{expr.Eq("resource.owner", "bob")},
-			},
+			spi.Allow(schema.AllFields(), "doc.transfer").WithWhen(expr.EqRef("resource.owner", "subject.id")),
+			spi.Allow(schema.AllFields(), "doc.delete"),
+			spi.Deny("doc.delete").WithWhen(expr.Eq("resource.owner", "bob")),
 		},
 	})
 
@@ -468,10 +456,10 @@ func TestP1_3_AttrSetsOverrideTopLevelResourceFields(t *testing.T) {
 	transferRes := authz.Resource{
 		Type:  "doc",
 		ID:    "d1",
-		Owner: "alice", // top-level is alice, but AttrSets[1] transfers to bob!
-		AttrSets: []map[string]string{
-			{"owner": "alice", "id": "d1", "type": "doc"},
-			{"owner": "bob", "id": "d2", "type": "secret"},
+		Owner: "alice", // top-level is alice, but States[1] transfers to bob!
+		States: []authz.State{
+			{Attrs: map[string]string{"owner": "alice", "id": "d1", "type": "doc"}},
+			{Attrs: map[string]string{"owner": "bob", "id": "d2", "type": "secret"}},
 		},
 	}
 
@@ -496,7 +484,7 @@ func TestP1_4_StillValidWithoutRevisionStoreFailsClosed(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	store := authztest.NewMemoryStore()
+	store := memory.NewStore()
 	store.SetPrincipal(spi.PrincipalRecord{ID: "alice", Status: spi.StatusActive})
 	store.AddGrant(authz.DefaultTenant, "alice", spi.Grant{
 		ID:     "g1",

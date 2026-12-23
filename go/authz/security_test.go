@@ -7,7 +7,7 @@ import (
 
 	"github.com/A1rcreach/air-kit/go/authz"
 	"github.com/A1rcreach/air-kit/go/authz/audit"
-	"github.com/A1rcreach/air-kit/go/authz/authztest"
+	"github.com/A1rcreach/air-kit/go/authz/memory"
 	"github.com/A1rcreach/air-kit/go/authz/expr"
 	"github.com/A1rcreach/air-kit/go/authz/schema"
 	"github.com/A1rcreach/air-kit/go/authz/scope"
@@ -71,15 +71,15 @@ func buildSecurityRegistry() *schema.Registry {
 
 func TestAdversarialMultiTenantIsolation(t *testing.T) {
 	ctx := context.Background()
-	store := authztest.NewMemoryStore()
+	store := memory.NewStore()
 	store.SetPrincipal(spi.PrincipalRecord{ID: "alice", Tenant: "acme", Status: spi.StatusActive})
 	store.SetPrincipal(spi.PrincipalRecord{ID: "bob", Tenant: "globex", Status: spi.StatusActive})
-	store.AddGrant("acme", "alice", authztest.DirectGrant("g-acme", authztest.AllowRule("doc.*")))
-	store.AddGrant("globex", "bob", authztest.DirectGrant("g-globex", authztest.AllowRule("doc.*")))
+	store.AddGrant("acme", "alice", spi.DirectGrant("g-acme", spi.Allow(schema.AllFields(), "doc.*")))
+	store.AddGrant("globex", "bob", spi.DirectGrant("g-globex", spi.Allow(schema.AllFields(), "doc.*")))
 
 	// Defense-in-depth: inject a foreign-tenant grant into acme's grant list
 	// simulating a buggy PolicyStore returning Tenant B's grant for Tenant A.
-	foreignGrant := authztest.DirectGrant("g-leaked", authztest.AllowRule("doc.purge"))
+	foreignGrant := spi.DirectGrant("g-leaked", spi.Allow(schema.AllFields(), "doc.purge"))
 	foreignGrant.Tenant = "globex"
 	store.AddGrant("acme", "alice", foreignGrant)
 
@@ -98,7 +98,7 @@ func TestAdversarialMultiTenantIsolation(t *testing.T) {
 	// 1. Empty, whitespace-only, and padded tenants must all fail closed.
 	for _, badTenant := range []string{"", "   ", "\t\n", " acme", "acme "} {
 		dec := eng.Decide(ctx, authz.Subject{ID: "alice", Tenant: badTenant}, authz.Request{Action: "doc.read"})
-		authztest.AssertDenied(t, dec, audit.ReasonMissingTenant)
+		assertDenied(t, dec, audit.ReasonMissingTenant)
 	}
 
 	// 2. Foreign-tenant leaked grant must be ignored (defense-in-depth).
@@ -106,7 +106,7 @@ func TestAdversarialMultiTenantIsolation(t *testing.T) {
 		Action:   "doc.purge",
 		Resource: authz.NamedResource("doc", "d1"),
 	})
-	authztest.AssertDenied(t, decLeak, audit.ReasonImplicitDeny)
+	assertDenied(t, decLeak, audit.ReasonImplicitDeny)
 
 	// 3. Cross-tenant resource access without PlatformGrant must fail with ReasonCrossTenantDenied.
 	decCross := eng.Decide(ctx, authz.Subject{ID: "alice", Tenant: "acme"}, authz.Request{
@@ -118,7 +118,7 @@ func TestAdversarialMultiTenantIsolation(t *testing.T) {
 			Owner:  "alice", // even matching Owner across tenants must NOT allow!
 		},
 	})
-	authztest.AssertDenied(t, decCross, audit.ReasonCrossTenantDenied)
+	assertDenied(t, decCross, audit.ReasonCrossTenantDenied)
 
 	// 4. Tenant A revision bump must NOT invalidate Tenant B's snapshot.
 	snapBob := eng.Snapshot(ctx, authz.Subject{ID: "bob", Tenant: "globex"})
@@ -138,23 +138,24 @@ func TestAdversarialMultiTenantIsolation(t *testing.T) {
 
 func TestAdversarialDenyOverridesAndMultiAttrSets(t *testing.T) {
 	ctx := context.Background()
-	store := authztest.NewMemoryStore()
-	rels := authztest.NewMemoryRelations()
+	store := memory.NewStore()
+	rels := memory.NewRelations()
 	rels.Add("", "alice", "editor", "doc", "d1")
 
 	store.SetPrincipal(spi.PrincipalRecord{ID: "alice", Status: spi.StatusActive})
-	store.SetRole("", "editor", authztest.AllowRule("*"))
-	store.AddGrant("", "alice", authztest.RoleGrant("g-role", "editor"))
-	store.AddGrant("", "alice", authztest.DirectGrant("g-allow", authztest.AllowRule("doc.read", "doc.write")))
+	store.SetRole("", "editor", spi.Allow(schema.AllFields(), "*"))
+	store.AddGrant("", "alice", spi.RoleGrant("g-role", "editor"))
+	store.AddGrant("", "alice", spi.DirectGrant("g-allow", spi.Allow(schema.AllFields(), "doc.read", "doc.write")))
 	// Explicit deny on env=restricted.
-	store.AddGrant("", "alice", authztest.DirectGrant("g-deny",
-		authztest.DenyRuleWhen([]string{"doc.*"}, expr.Eq("resource.env", "restricted")),
+	store.AddGrant("", "alice", spi.DirectGrant("g-deny",
+		spi.Deny("doc.*").WithWhen(expr.Eq("resource.env", "restricted")),
 	))
-	// Unknown/bogus effect must never fail-open as Allow.
-	store.AddGrant("", "alice", spi.Grant{
+	// Unknown/bogus effect on a separate principal must fail closed (ReasonAuthzUnavailable).
+	store.SetPrincipal(spi.PrincipalRecord{ID: "charlie", Status: spi.StatusActive})
+	store.AddGrant("", "charlie", spi.Grant{
 		ID:     "g-bogus",
 		Source: spi.GrantDirect,
-		Rules:  []spi.Rule{{Effect: "bogus", Actions: []string{"doc.purge"}}},
+		Rules:  []spi.Rule{{Effect: "bogus", Actions: []string{"doc.purge"}, Fields: schema.AllFields()}},
 	})
 
 	eng, err := authz.New(
@@ -173,10 +174,10 @@ func TestAdversarialDenyOverridesAndMultiAttrSets(t *testing.T) {
 			Type:     "doc",
 			ID:       "d1",
 			Owner:    "alice",
-			AttrSets: []map[string]string{{"env": "restricted"}},
+			State: authz.State{Attrs: map[string]string{"env": "restricted"}},
 		},
 	})
-	authztest.AssertDenied(t, dec, audit.ReasonExplicitDeny)
+	assertDenied(t, dec, audit.ReasonExplicitDeny)
 
 	// Multi-AttrSets: Deny uses existential quantifier (1 of 2 sets hits Deny -> whole request denied).
 	decMultiDeny := eng.Decide(ctx, authz.Subject{ID: "alice"}, authz.Request{
@@ -184,48 +185,54 @@ func TestAdversarialDenyOverridesAndMultiAttrSets(t *testing.T) {
 		Resource: authz.Resource{
 			Type: "doc",
 			ID:   "d1",
-			AttrSets: []map[string]string{
-				{"env": "dev"},
-				{"env": "restricted"},
+			States: []authz.State{
+				{Attrs: map[string]string{"env": "dev"}},
+				{Attrs: map[string]string{"env": "restricted"}},
 			},
 		},
 	})
-	authztest.AssertDenied(t, decMultiDeny, audit.ReasonExplicitDeny)
+	assertDenied(t, decMultiDeny, audit.ReasonExplicitDeny)
 
 	// Multi-AttrSets: Allow uses universal quantifier (state-change spoofing blocked in both directions).
 	store.SetPrincipal(spi.PrincipalRecord{ID: "bob", Status: spi.StatusActive})
-	store.AddGrant("", "bob", authztest.DirectGrant("g-bob-dev",
-		authztest.AllowRuleWhen([]string{"doc.write"}, expr.Eq("resource.env", "dev")),
+	store.AddGrant("", "bob", spi.DirectGrant("g-bob-dev",
+		spi.Allow(schema.AllFields(), "doc.write").WithWhen(expr.Eq("resource.env", "dev")),
 	))
-	for _, pair := range [][]map[string]string{
-		{{"env": "dev"}, {"env": "prod"}}, // old valid -> new escalated
-		{{"env": "prod"}, {"env": "dev"}}, // old escalated -> new valid
+	for _, pair := range [][]authz.State{
+		{{Attrs: map[string]string{"env": "dev"}}, {Attrs: map[string]string{"env": "prod"}}}, // old valid -> new escalated
+		{{Attrs: map[string]string{"env": "prod"}}, {Attrs: map[string]string{"env": "dev"}}}, // old escalated -> new valid
 	} {
 		d := eng.Decide(ctx, authz.Subject{ID: "bob"}, authz.Request{
 			Action:   "doc.write",
-			Resource: authz.Resource{Type: "doc", ID: "d2", AttrSets: pair},
+			Resource: authz.Resource{Type: "doc", ID: "d2", States: pair},
 		})
-		authztest.AssertDenied(t, d, audit.ReasonImplicitDeny)
+		assertDenied(t, d, audit.ReasonImplicitDeny)
 	}
 
-	// Bogus effect must never grant doc.purge; ExplicitOnly must not match "*".
-	authztest.AssertDenied(t, eng.Decide(ctx, authz.Subject{ID: "alice"}, authz.Request{
+	// ExplicitOnly must not match "*".
+	assertDenied(t, eng.Decide(ctx, authz.Subject{ID: "alice"}, authz.Request{
 		Action:   "doc.purge",
 		Resource: authz.NamedResource("doc", "d1"),
 	}), audit.ReasonImplicitDeny)
+
+	// Bogus effect must fail closed with ReasonAuthzUnavailable.
+	assertDenied(t, eng.Decide(ctx, authz.Subject{ID: "charlie"}, authz.Request{
+		Action:   "doc.purge",
+		Resource: authz.NamedResource("doc", "d1"),
+	}), audit.ReasonAuthzUnavailable)
 }
 
 func TestAdversarialAttenuationChainAttacks(t *testing.T) {
 	ctx := context.Background()
-	store := authztest.NewMemoryStore()
+	store := memory.NewStore()
 	store.SetPrincipal(spi.PrincipalRecord{ID: "alice", Status: spi.StatusActive})
-	store.AddGrant("", "alice", authztest.DirectGrant("g-fields", spi.Rule{
+	store.AddGrant("", "alice", spi.DirectGrant("g-fields", spi.Rule{
 		Effect:  spi.EffectAllow,
 		Actions: []string{"doc.read"},
 		Fields:  schema.SomeFields("id", "title", "body"),
 	}))
-	store.AddGrant("", "alice", authztest.DirectGrant("g-deny-secret",
-		authztest.DenyRuleWhen([]string{"doc.read"}, expr.Eq("resource.tier", "top")),
+	store.AddGrant("", "alice", spi.DirectGrant("g-deny-secret",
+		spi.Deny("doc.read").WithWhen(expr.Eq("resource.tier", "top")),
 	))
 
 	eng, err := authz.New(
@@ -249,7 +256,7 @@ func TestAdversarialAttenuationChainAttacks(t *testing.T) {
 		Action:   "doc.read",
 		Resource: authz.NamedResource("doc", "d1"),
 	})
-	authztest.AssertAllowed(t, dec)
+	assertAllowed(t, dec)
 	if !dec.Fields.Equal(schema.SomeFields("title")) {
 		t.Fatalf("expected intersected fields {title}, got %+v", dec.Fields)
 	}
@@ -263,7 +270,7 @@ func TestAdversarialAttenuationChainAttacks(t *testing.T) {
 		Action:   "doc.read",
 		Resource: authz.NamedResource("doc", "d1"),
 	})
-	authztest.AssertDenied(t, decEmpty, audit.ReasonAttenuationDenied)
+	assertDenied(t, decEmpty, audit.ReasonAttenuationDenied)
 
 	// 3. Attenuation can NEVER bypass an explicit Deny.
 	allF := schema.AllFields()
@@ -272,9 +279,9 @@ func TestAdversarialAttenuationChainAttacks(t *testing.T) {
 		Attenuations: []spi.Attenuation{{Name: "wide", Actions: []string{"*"}, Fields: &allF}},
 	}, authz.Request{
 		Action:   "doc.read",
-		Resource: authz.Resource{Type: "doc", ID: "d1", AttrSets: []map[string]string{{"tier": "top"}}},
+		Resource: authz.Resource{Type: "doc", ID: "d1", State: authz.State{Attrs: map[string]string{"tier": "top"}}},
 	})
-	authztest.AssertDenied(t, decDeny, audit.ReasonExplicitDeny)
+	assertDenied(t, decDeny, audit.ReasonExplicitDeny)
 
 	// 4. Attenuation condition failure denies.
 	decCond := eng.Decide(ctx, authz.Subject{
@@ -285,9 +292,9 @@ func TestAdversarialAttenuationChainAttacks(t *testing.T) {
 		}},
 	}, authz.Request{
 		Action:   "doc.read",
-		Resource: authz.Resource{Type: "doc", ID: "d1", AttrSets: []map[string]string{{"env": "dev"}}},
+		Resource: authz.Resource{Type: "doc", ID: "d1", State: authz.State{Attrs: map[string]string{"env": "dev"}}},
 	})
-	authztest.AssertDenied(t, decCond, audit.ReasonAttenuationDenied)
+	assertDenied(t, decCond, audit.ReasonAttenuationDenied)
 
 	// 5. Even BreakGlass is narrowed by Attenuations.
 	decBG := eng.Decide(ctx, authz.Subject{
@@ -298,12 +305,12 @@ func TestAdversarialAttenuationChainAttacks(t *testing.T) {
 		Action:   "doc.purge",
 		Resource: authz.NamedResource("doc", "d1"),
 	})
-	authztest.AssertDenied(t, decBG, audit.ReasonAttenuationDenied)
+	assertDenied(t, decBG, audit.ReasonAttenuationDenied)
 }
 
 func TestAdversarialDelegationAntiEscalation(t *testing.T) {
 	ctx := context.Background()
-	store := authztest.NewMemoryStore()
+	store := memory.NewStore()
 	store.SetPrincipal(spi.PrincipalRecord{ID: "alice", Tenant: "acme", Status: spi.StatusActive})
 	store.SetPrincipal(spi.PrincipalRecord{ID: "disabled", Tenant: "acme", Status: spi.StatusDisabled})
 
@@ -441,7 +448,7 @@ func TestAdversarialDelegationAntiEscalation(t *testing.T) {
 			req: authz.DelegationRequest{
 				Tenant: "acme",
 				Window: expr.Window{NotBefore: 1500, NotAfter: 1200},
-				Rules:  []spi.Rule{authztest.AllowRule("doc.read")},
+				Rules:  []spi.Rule{spi.Allow(schema.AllFields(), "doc.read")},
 			},
 		},
 		{
@@ -491,13 +498,13 @@ func TestAdversarialDelegationAntiEscalation(t *testing.T) {
 			req: authz.DelegationRequest{
 				Tenant: "acme",
 				Window: expr.Window{NotBefore: 1000, NotAfter: 1400},
-				Rules:  []spi.Rule{authztest.AllowRule("doc.read")},
+				Rules:  []spi.Rule{spi.Allow(schema.AllFields(), "doc.read")},
 			},
 		},
 		{
 			name:   "unauthenticated_caller_rejected",
 			caller: authz.Subject{Tenant: "acme"},
-			req:    authz.DelegationRequest{Tenant: "acme", Rules: []spi.Rule{authztest.AllowRule("doc.read")}},
+			req:    authz.DelegationRequest{Tenant: "acme", Rules: []spi.Rule{spi.Allow(schema.AllFields(), "doc.read")}},
 		},
 		{
 			name:   "undeclared_field_rejected",
@@ -552,11 +559,10 @@ func TestAdversarialDelegationAntiEscalation(t *testing.T) {
 
 func TestOptionsCompositeViewAndHelpersCoverage(t *testing.T) {
 	ctx := context.Background()
-	store := authztest.NewMemoryStore()
+	store := memory.NewStore()
 	store.SetPrincipal(spi.PrincipalRecord{ID: "alice", Status: spi.StatusActive, Groups: []string{"ops"}, Attrs: map[string]string{"dept": "eng"}})
 	store.SetPrincipal(spi.PrincipalRecord{ID: "del", Status: spi.StatusDeleted})
-	store.AddGrant("", "alice", authztest.DirectGrant("g1", authztest.AllowRuleWhen(
-		[]string{"doc.read"},
+	store.AddGrant("", "alice", spi.DirectGrant("g1", spi.Allow(schema.AllFields(), "doc.read").WithWhen(
 		expr.Eq("subject.dept", "eng"),
 		expr.Contains("subject.groups", "ops"),
 		expr.Eq("context.via", "api"),
@@ -591,27 +597,27 @@ func TestOptionsCompositeViewAndHelpersCoverage(t *testing.T) {
 		Resource: authz.OwnedResource("doc", "d1", "alice"),
 		Context:  authz.Context{Attrs: map[string]string{"via": "api", "node": "n1"}},
 	})
-	authztest.AssertAllowed(t, dec)
+	assertAllowed(t, dec)
 	if !tr.Allowed || len(tr.Steps) == 0 {
 		t.Fatalf("unexpected Explain trace: %+v", tr)
 	}
 
 	// ModeAnonymous, ModeSelf, ModeInternal, UnknownAction, Deleted account, Nil Snapshot.
-	authztest.AssertAllowed(t, eng.Decide(ctx, authz.Subject{}, authz.Request{Action: "auth.login", Resource: authz.NoResource()}))
-	authztest.AssertDenied(t, eng.Decide(ctx, authz.Subject{}, authz.Request{Action: "account.me"}), audit.ReasonUnauthenticated)
-	authztest.AssertAllowed(t, eng.Decide(ctx, authz.Subject{ID: "alice"}, authz.Request{Action: "account.me"}))
-	authztest.AssertAllowed(t, eng.Decide(ctx, authz.Subject{Internal: "gc-worker"}, authz.Request{Action: "system.gc"}))
-	authztest.AssertDenied(t, eng.Decide(ctx, authz.Subject{Internal: "gc-worker"}, authz.Request{Action: "doc.read"}), audit.ReasonImplicitDeny)
-	authztest.AssertDenied(t, eng.Decide(ctx, authz.Subject{ID: "alice"}, authz.Request{Action: "system.gc"}), audit.ReasonImplicitDeny)
-	authztest.AssertDenied(t, eng.Decide(ctx, authz.Subject{ID: "alice"}, authz.Request{Action: "no.such.action"}), audit.ReasonUnknownAction)
-	authztest.AssertDenied(t, eng.Decide(ctx, authz.Subject{ID: "del"}, authz.Request{Action: "doc.read"}), audit.ReasonAccountDeleted)
-	authztest.AssertDenied(t, eng.Decide(ctx, authz.Subject{ID: "ghost"}, authz.Request{Action: "doc.read"}), audit.ReasonAccountDeleted)
+	assertAllowed(t, eng.Decide(ctx, authz.Subject{}, authz.Request{Action: "auth.login", Resource: authz.NoResource()}))
+	assertDenied(t, eng.Decide(ctx, authz.Subject{}, authz.Request{Action: "account.me"}), audit.ReasonUnauthenticated)
+	assertAllowed(t, eng.Decide(ctx, authz.Subject{ID: "alice"}, authz.Request{Action: "account.me"}))
+	assertAllowed(t, eng.Decide(ctx, authz.Subject{Internal: "gc-worker"}, authz.Request{Action: "system.gc"}))
+	assertDenied(t, eng.Decide(ctx, authz.Subject{Internal: "gc-worker"}, authz.Request{Action: "doc.read"}), audit.ReasonImplicitDeny)
+	assertDenied(t, eng.Decide(ctx, authz.Subject{ID: "alice"}, authz.Request{Action: "system.gc"}), audit.ReasonImplicitDeny)
+	assertDenied(t, eng.Decide(ctx, authz.Subject{ID: "alice"}, authz.Request{Action: "no.such.action"}), audit.ReasonUnknownAction)
+	assertDenied(t, eng.Decide(ctx, authz.Subject{ID: "del"}, authz.Request{Action: "doc.read"}), audit.ReasonAccountDeleted)
+	assertDenied(t, eng.Decide(ctx, authz.Subject{ID: "ghost"}, authz.Request{Action: "doc.read"}), audit.ReasonAccountDeleted)
 
 	var nilSnap *authz.Snapshot
 	if nilSnap.Revision() != 0 || nilSnap.Tenant() != "" || nilSnap.Roles() != nil || nilSnap.NextTransitionAt() != 0 {
 		t.Fatal("nil Snapshot getters failed")
 	}
-	authztest.AssertDenied(t, nilSnap.Decide(ctx, authz.Request{Action: "doc.read"}), audit.ReasonAuthzUnavailable)
+	assertDenied(t, nilSnap.Decide(ctx, authz.Request{Action: "doc.read"}), audit.ReasonAuthzUnavailable)
 	if d, _ := nilSnap.Explain(ctx, authz.Request{Action: "doc.read"}); d.Reason != audit.ReasonAuthzUnavailable {
 		t.Fatal("nil Snapshot Explain failed")
 	}
@@ -649,40 +655,40 @@ func TestUnavailableAndEvalEnvExhaustive(t *testing.T) {
 
 	// 1. Failing Transactor -> ReasonAuthzUnavailable.
 	engTxErr, _ := authz.New(authz.WithRegistry(reg), authz.WithTransactor(failingTransactor{err: boom}))
-	authztest.AssertDenied(t, engTxErr.Decide(ctx, authz.Subject{ID: "alice"}, authz.Request{Action: "doc.read"}), audit.ReasonAuthzUnavailable)
+	assertDenied(t, engTxErr.Decide(ctx, authz.Subject{ID: "alice"}, authz.Request{Action: "doc.read"}), audit.ReasonAuthzUnavailable)
 
 	// 2. Failing OrgResolver.Memberships & ResolveResource -> ReasonAuthzUnavailable.
-	store := authztest.NewMemoryStore()
+	store := memory.NewStore()
 	store.SetPrincipal(spi.PrincipalRecord{ID: "alice", Status: spi.StatusActive})
-	store.AddGrant("", "alice", authztest.DirectGrant("g1", authztest.AllowRule("doc.read")))
+	store.AddGrant("", "alice", spi.DirectGrant("g1", spi.Allow(schema.AllFields(), "doc.read")))
 	engMemErr, _ := authz.New(authz.WithRegistry(reg), authz.WithTransactor(store), authz.WithOrgResolver(failingOrgResolver{memErr: boom}))
-	authztest.AssertDenied(t, engMemErr.Decide(ctx, authz.Subject{ID: "alice"}, authz.Request{Action: "doc.read"}), audit.ReasonAuthzUnavailable)
+	assertDenied(t, engMemErr.Decide(ctx, authz.Subject{ID: "alice"}, authz.Request{Action: "doc.read"}), audit.ReasonAuthzUnavailable)
 
 	engResErr, _ := authz.New(authz.WithRegistry(reg), authz.WithTransactor(store), authz.WithOrgResolver(failingOrgResolver{resErr: boom}))
-	authztest.AssertDenied(t, engResErr.Decide(ctx, authz.Subject{ID: "alice"}, authz.Request{
+	assertDenied(t, engResErr.Decide(ctx, authz.Subject{ID: "alice"}, authz.Request{
 		Action:   "doc.read",
 		Resource: authz.Resource{Type: "doc", ID: "d1", Scopes: []scope.Ref{{Kind: "team", ID: "a"}}},
 	}), audit.ReasonAuthzUnavailable)
 
 	// 3. Failing RelationResolver -> ReasonAuthzUnavailable.
-	storeRel := authztest.NewMemoryStore()
+	storeRel := memory.NewStore()
 	storeRel.SetPrincipal(spi.PrincipalRecord{ID: "bob", Status: spi.StatusActive})
 	engRelErr, _ := authz.New(authz.WithRegistry(reg), authz.WithTransactor(storeRel), authz.WithRelationResolver(failingRelResolver{err: boom}))
-	authztest.AssertDenied(t, engRelErr.Decide(ctx, authz.Subject{ID: "bob"}, authz.Request{
+	assertDenied(t, engRelErr.Decide(ctx, authz.Subject{ID: "bob"}, authz.Request{
 		Action:   "doc.read",
 		Resource: authz.NamedResource("doc", "d1"),
 	}), audit.ReasonAuthzUnavailable)
 
 	// 4. CompositeReadView with only PolicyStore (nil RevisionStore & PrincipalProvider) + RoleVersions.
-	storeOnly := authztest.NewMemoryStore()
-	storeOnly.SetRole("", "r1", authztest.AllowRule("doc.read"))
-	storeOnly.AddGrant("", "carol", authztest.RoleGrant("gr1", "r1"))
+	storeOnly := memory.NewStore()
+	storeOnly.SetRole("", "r1", spi.Allow(schema.AllFields(), "doc.read"))
+	storeOnly.AddGrant("", "carol", spi.RoleGrant("gr1", "r1"))
 	engMinimal, _ := authz.New(authz.WithRegistry(reg), authz.WithPolicyStore(storeOnly))
 	snapMin := engMinimal.Snapshot(ctx, authz.Subject{ID: "carol"})
 	if snapMin.Tenant() != authz.DefaultTenant || len(snapMin.Roles()) != 1 || snapMin.DecideBatch(ctx, nil) != nil {
 		t.Fatalf("unexpected minimal snapshot getters: tenant=%q roles=%v", snapMin.Tenant(), snapMin.Roles())
 	}
-	authztest.AssertAllowed(t, snapMin.Decide(ctx, authz.Request{Action: "doc.read", Resource: authz.TypedResource("doc")}))
+	assertAllowed(t, snapMin.Decide(ctx, authz.Request{Action: "doc.read", Resource: authz.TypedResource("doc")}))
 
 	// 5. Exercise all evalEnv branches: subject.id/tenant/roles/scopes/groups, resource.id/type/tenant/owner/scopes, context.tenant/now/attrs.
 	tree := scope.NewStaticTree()
@@ -692,10 +698,9 @@ func TestUnavailableAndEvalEnvExhaustive(t *testing.T) {
 		Groups: []string{"scoped-ops"},
 		Roles:  []string{"r1"},
 	})
-	storeEnv := authztest.NewMemoryStore()
+	storeEnv := memory.NewStore()
 	storeEnv.SetPrincipal(spi.PrincipalRecord{ID: "alice", Status: spi.StatusActive})
-	storeEnv.SetRole("", "r1", authztest.AllowRuleWhen(
-		[]string{"doc.read"},
+	storeEnv.SetRole("", "r1", spi.Allow(schema.AllFields(), "doc.read").WithWhen(
 		expr.Eq("subject.id", "alice"),
 		expr.Eq("subject.tenant", authz.DefaultTenant),
 		expr.Eq("resource.id", "d9"),
@@ -724,46 +729,46 @@ func TestUnavailableAndEvalEnvExhaustive(t *testing.T) {
 			Attrs: map[string]string{"region": "tokyo"},
 		},
 	})
-	authztest.AssertAllowed(t, decEnv)
+	assertAllowed(t, decEnv)
 	if decEnv.Reason != audit.ReasonAllowed {
 		t.Fatalf("expected ReasonAllowed (rule match, not relation fallback), got %s", decEnv.Reason)
 	}
 
 	// 6. Delegation edge branches: BreakGlass, Role-based + SingleAxisUnion, invalid action pattern, invalid cond, non-delegable action.
-	storeDel := authztest.NewMemoryStore()
+	storeDel := memory.NewStore()
 	storeDel.SetPrincipal(spi.PrincipalRecord{ID: "lead", Status: spi.StatusActive})
 	storeDel.SetPrincipal(spi.PrincipalRecord{ID: "root", Status: spi.StatusActive, BreakGlass: true})
-	storeDel.SetRole("", "dev", authztest.AllowRuleWhen([]string{"doc.read"}, expr.Eq("resource.env", "dev")))
-	storeDel.SetRole("", "stg", authztest.AllowRuleWhen([]string{"doc.read"}, expr.Eq("resource.env", "staging")))
-	storeDel.AddGrant("", "lead", authztest.RoleGrant("g-dev", "dev"))
-	storeDel.AddGrant("", "lead", authztest.RoleGrant("g-stg", "stg"))
+	storeDel.SetRole("", "dev", spi.Allow(schema.AllFields(), "doc.read").WithWhen(expr.Eq("resource.env", "dev")))
+	storeDel.SetRole("", "stg", spi.Allow(schema.AllFields(), "doc.read").WithWhen(expr.Eq("resource.env", "staging")))
+	storeDel.AddGrant("", "lead", spi.RoleGrant("g-dev", "dev"))
+	storeDel.AddGrant("", "lead", spi.RoleGrant("g-stg", "stg"))
 	engDel, _ := authz.New(authz.WithRegistry(reg), authz.WithTransactor(storeDel))
 
 	// Single-axis union across two role grants covers In(dev, staging).
 	if err := engDel.AuthorizeDelegation(ctx, authz.Subject{ID: "lead"}, authz.DelegationRequest{
-		Rules: []spi.Rule{authztest.AllowRuleWhen([]string{"doc.read"}, expr.In("resource.env", "dev", "staging"))},
+		Rules: []spi.Rule{spi.Allow(schema.AllFields(), "doc.read").WithWhen(expr.In("resource.env", "dev", "staging"))},
 	}); err != nil {
 		t.Fatalf("single-axis union across role grants should succeed: %v", err)
 	}
 	// BreakGlass delegation succeeds.
 	if err := engDel.AuthorizeDelegation(ctx, authz.Subject{ID: "root"}, authz.DelegationRequest{
-		Rules: []spi.Rule{authztest.AllowRule("doc.purge")},
+		Rules: []spi.Rule{spi.Allow(schema.AllFields(), "doc.purge")},
 	}); err != nil {
 		t.Fatalf("break-glass delegation should succeed: %v", err)
 	}
 	// Invalid action pattern, invalid cond, non-delegable action all rejected.
 	if err := engDel.AuthorizeDelegation(ctx, authz.Subject{ID: "lead"}, authz.DelegationRequest{
-		Rules: []spi.Rule{authztest.AllowRule("doc*")},
+		Rules: []spi.Rule{spi.Allow(schema.AllFields(), "doc*")},
 	}); err == nil {
 		t.Fatal("expected error for invalid action pattern")
 	}
 	if err := engDel.AuthorizeDelegation(ctx, authz.Subject{ID: "lead"}, authz.DelegationRequest{
-		Rules: []spi.Rule{authztest.AllowRuleWhen([]string{"doc.read"}, expr.Cond{})},
+		Rules: []spi.Rule{spi.Allow(schema.AllFields(), "doc.read").WithWhen(expr.Cond{})},
 	}); err == nil {
 		t.Fatal("expected error for invalid condition")
 	}
 	if err := engDel.AuthorizeDelegation(ctx, authz.Subject{ID: "lead"}, authz.DelegationRequest{
-		Rules: []spi.Rule{authztest.AllowRule("account.me")},
+		Rules: []spi.Rule{spi.Allow(schema.AllFields(), "account.me")},
 	}); err == nil {
 		t.Fatal("expected error for non-delegable action")
 	}
@@ -781,7 +786,7 @@ func TestUnavailableAndEvalEnvExhaustive(t *testing.T) {
 		ID:           "lead",
 		Attenuations: []spi.Attenuation{{Name: "write-only", Actions: []string{"doc.write"}}},
 	}, authz.DelegationRequest{
-		Rules: []spi.Rule{authztest.AllowRuleWhen([]string{"doc.read"}, expr.Eq("resource.env", "dev"))},
+		Rules: []spi.Rule{spi.Allow(schema.AllFields(), "doc.read").WithWhen(expr.Eq("resource.env", "dev"))},
 	}); err == nil {
 		t.Fatal("expected error when delegation action outside attenuation")
 	}

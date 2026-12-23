@@ -7,8 +7,7 @@ import (
 	"github.com/A1rcreach/air-kit/go/authz/scope"
 )
 
-// evalEnv implements expr.Resolver directly over Snapshot + Request without
-// allocating attribute maps on the hot path.
+// evalEnv implements expr.Env for a single decision against a Snapshot.
 type evalEnv struct {
 	snap              *Snapshot
 	req               *Request
@@ -17,9 +16,7 @@ type evalEnv struct {
 	effectiveGroups   []string
 	resourcePaths     []scope.Path
 	resourceScopeRefs []string
-	curAttrs          map[string]string
-	curIntAttrs       map[string]int64
-	curBoolAttrs      map[string]bool
+	curState          *State
 }
 
 func (e *evalEnv) whenMatches(when []expr.Cond, collection bool, isDeny bool) bool {
@@ -27,9 +24,7 @@ func (e *evalEnv) whenMatches(when []expr.Cond, collection bool, isDeny bool) bo
 		return true
 	}
 	if collection {
-		e.curAttrs = nil
-		e.curIntAttrs = nil
-		e.curBoolAttrs = nil
+		e.curState = nil
 		for _, c := range when {
 			st := c.EvalCollectionWith(e, e.snap.evalOpts)
 			if isDeny {
@@ -47,21 +42,16 @@ func (e *evalEnv) whenMatches(when []expr.Cond, collection bool, isDeny bool) bo
 		return true
 	}
 
-	strSets := e.req.Resource.AttrSets
-	intSets := e.req.Resource.IntAttrSets
-	boolSets := e.req.Resource.BoolAttrSets
-	n := max(len(strSets), len(intSets), len(boolSets))
-	if n == 0 {
-		e.curAttrs = nil
-		e.curIntAttrs = nil
-		e.curBoolAttrs = nil
+	states := e.req.Resource.States
+	if len(states) == 0 {
+		e.curState = &e.req.Resource.State
 		return e.allHold(when)
 	}
 	if isDeny {
 		// Existential quantifier for Deny: ANY touched state matching all
 		// conditions in when rejects the entire request.
-		for i := 0; i < n; i++ {
-			e.setCurState(i, strSets, intSets, boolSets)
+		for i := range states {
+			e.curState = &states[i]
 			if e.allHold(when) {
 				return true
 			}
@@ -70,31 +60,13 @@ func (e *evalEnv) whenMatches(when []expr.Cond, collection bool, isDeny bool) bo
 	}
 	// Universal quantifier for Allow: EVERY touched state must satisfy all
 	// conditions in when.
-	for i := 0; i < n; i++ {
-		e.setCurState(i, strSets, intSets, boolSets)
+	for i := range states {
+		e.curState = &states[i]
 		if !e.allHold(when) {
 			return false
 		}
 	}
 	return true
-}
-
-func (e *evalEnv) setCurState(i int, strSets []map[string]string, intSets []map[string]int64, boolSets []map[string]bool) {
-	if i < len(strSets) {
-		e.curAttrs = strSets[i]
-	} else {
-		e.curAttrs = nil
-	}
-	if i < len(intSets) {
-		e.curIntAttrs = intSets[i]
-	} else {
-		e.curIntAttrs = nil
-	}
-	if i < len(boolSets) {
-		e.curBoolAttrs = boolSets[i]
-	} else {
-		e.curBoolAttrs = nil
-	}
 }
 
 func (e *evalEnv) allHold(when []expr.Cond) bool {
@@ -119,8 +91,8 @@ func (e *evalEnv) String(ref string) (string, bool) {
 		}
 		return e.snap.tenant, true
 	case "resource.id":
-		if e.curAttrs != nil {
-			if v, ok := e.curAttrs["id"]; ok {
+		if e.curState != nil && e.curState.Attrs != nil {
+			if v, ok := e.curState.Attrs["id"]; ok {
 				return v, true
 			}
 		}
@@ -129,8 +101,8 @@ func (e *evalEnv) String(ref string) (string, bool) {
 		}
 		return "", false
 	case "resource.type":
-		if e.curAttrs != nil {
-			if v, ok := e.curAttrs["type"]; ok {
+		if e.curState != nil && e.curState.Attrs != nil {
+			if v, ok := e.curState.Attrs["type"]; ok {
 				return v, true
 			}
 		}
@@ -144,8 +116,8 @@ func (e *evalEnv) String(ref string) (string, bool) {
 		}
 		return e.targetTenant, true
 	case "resource.owner":
-		if e.curAttrs != nil {
-			if v, ok := e.curAttrs["owner"]; ok {
+		if e.curState != nil && e.curState.Attrs != nil {
+			if v, ok := e.curState.Attrs["owner"]; ok {
 				return v, true
 			}
 		}
@@ -176,8 +148,8 @@ func (e *evalEnv) String(ref string) (string, bool) {
 		return "", false
 	}
 	if key, ok := strings.CutPrefix(ref, "resource."); ok {
-		if e.curAttrs != nil {
-			v, exists := e.curAttrs[key]
+		if e.curState != nil && e.curState.Attrs != nil {
+			v, exists := e.curState.Attrs[key]
 			return v, exists
 		}
 		return "", false
@@ -204,13 +176,8 @@ func (e *evalEnv) Int(ref string) (int64, bool) {
 		return 0, false
 	}
 	if key, ok := strings.CutPrefix(ref, "resource."); ok {
-		if e.curIntAttrs != nil {
-			if v, exists := e.curIntAttrs[key]; exists {
-				return v, true
-			}
-		}
-		if e.req.Resource.IntAttrs != nil {
-			v, exists := e.req.Resource.IntAttrs[key]
+		if e.curState != nil && e.curState.IntAttrs != nil {
+			v, exists := e.curState.IntAttrs[key]
 			return v, exists
 		}
 		return 0, false
@@ -234,13 +201,8 @@ func (e *evalEnv) Bool(ref string) (bool, bool) {
 		return false, false
 	}
 	if key, ok := strings.CutPrefix(ref, "resource."); ok {
-		if e.curBoolAttrs != nil {
-			if v, exists := e.curBoolAttrs[key]; exists {
-				return v, true
-			}
-		}
-		if e.req.Resource.BoolAttrs != nil {
-			v, exists := e.req.Resource.BoolAttrs[key]
+		if e.curState != nil && e.curState.BoolAttrs != nil {
+			v, exists := e.curState.BoolAttrs[key]
 			return v, exists
 		}
 		return false, false

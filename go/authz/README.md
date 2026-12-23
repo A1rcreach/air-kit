@@ -2,7 +2,7 @@
 
 `github.com/A1rcreach/air-kit/go/authz` 是 `air-kit` 首个基础框架包：**100% 纯 Go 标准库、零第三方依赖、零业务耦合**。
 
-它面向需要高严谨度权限控制的服务端系统：融合强类型 Schema 与 Deny-Overrides 语义、轻量关系 SPI 与 Revision 快照一致性，同时内置 Kleene-K3 三值条件代数、多 `AttrSets` 全称/存在量词、显式 `FieldSet` 字段投影、可插拔组织/作用域模型以及多项式时间防越权委托证明。
+它面向需要高严谨度权限控制的服务端系统：融合强类型 Schema 与 Deny-Overrides 语义、轻量关系 SPI 与 Revision 快照一致性，同时内置 Kleene-K3 三值条件代数、单态 `State` / 多态 `States` 全称/存在量词、显式 `FieldSet` 字段投影、可插拔组织/作用域模型以及多项式时间防越权委托证明。
 
 ---
 
@@ -35,7 +35,7 @@ github.com/A1rcreach/air-kit/go/authz
 ├── scope/         # 可插拔组织/作用域 SPI（OrgResolver）+ 内置 Flat / Tree / Matrix(DAG)
 ├── spi/           # 纯接口契约（Transactor/PolicyStore/PrincipalProvider/RevisionStore/RelationResolver/Clock）与 CanonicalRules/Diff
 ├── audit/         # 结构化 ReasonCode、按需零分配 DecisionTrace Recorder
-└── authztest/     # 并发安全内存 Store、RelationResolver、Fixture Builder 与断言工具
+└── memory/        # 并发安全内存 Store（Transactor/ReadView）与 Relations（零 testing 依赖）
 ```
 
 ---
@@ -59,9 +59,9 @@ github.com/A1rcreach/air-kit/go/authz
 - 列表预开模式（`Collection: true`）下，所有 `resource.*` 引用自动求值为 `TriUnknown`，`subject.*` 与 `context.*` 正常求值。
 - 内置深度上限（默认 8 层）与节点数上限（默认 64 节点）防 DoS，并支持 `OpaqueRefs` 禁止对不透明标识符使用前缀或大小比较。
 
-### 4. 强类型属性、Multi-AttrSets 量词与 Deny-Overrides
+### 4. 强类型属性、单态 `State` / 多态 `States` 量词与 Deny-Overrides
 - **零反射强类型属性**：`Subject`、`Resource`、`Context` 与 `spi.PrincipalRecord` 均原生支持 `Attrs`（string）、`IntAttrs`（int64）与 `BoolAttrs`（bool），配合 `CheckOptions.KindResolver` 实现从静态校验、运行时求值到委托覆盖证明的 `KindString` / `KindInt` / `KindBool` 全链路闭环。
-- **Multi-AttrSets 量词**：当一次变更涉及多个状态快照（如“变更前旧状态 + 变更后新状态”）时，可传入按索引对齐的 `Resource.AttrSets` / `IntAttrSets` / `BoolAttrSets`。每组状态内的 `id` / `type` / `owner` 及类型化键**优先于**顶层 `Resource` 字段，避免多状态被顶层字段遮蔽：
+- **单态 `State` / 多态 `States` 量词**：常见单状态请求直接填嵌入的 `Resource.State`（`Attrs` / `IntAttrs` / `BoolAttrs`）；涉及多个状态快照（如“变更前旧状态 + 变更后新状态”）时传 `Resource.States`。两者同时非空视为歧义直接拒绝。每组状态内的 `id` / `type` / `owner` 及类型化键**优先于**顶层 `Resource` 字段，避免多状态被顶层字段遮蔽：
   - **Allow 采用全称量词（∀）**：每一组状态都必须满足条件才允许，防止把合法资源篡改为越权状态（或反之）。
   - **Deny 采用存在量词（∃）**：只要任意一组状态命中 Deny 条件，整笔请求直接拒绝。
 - **Deny-Overrides 绝对优先**：显式 Deny 永远压过 Role Allow、Direct Allow、通配 Allow 与 `AllowedRelations`。
@@ -83,7 +83,7 @@ import (
 	"fmt"
 
 	"github.com/A1rcreach/air-kit/go/authz"
-	"github.com/A1rcreach/air-kit/go/authz/authztest"
+	"github.com/A1rcreach/air-kit/go/authz/memory"
 	"github.com/A1rcreach/air-kit/go/authz/expr"
 	"github.com/A1rcreach/air-kit/go/authz/schema"
 	"github.com/A1rcreach/air-kit/go/authz/spi"
@@ -103,14 +103,12 @@ func main() {
 	})
 
 	// 2. 准备策略存储（生产环境替换为 DB 实现的 spi.Transactor / spi.PolicyStore）
-	store := authztest.NewMemoryStore()
+	store := memory.NewStore()
 	store.SetPrincipal(spi.PrincipalRecord{ID: "alice", Status: spi.StatusActive})
-	store.AddGrant("", "alice", authztest.DirectGrant("g1", spi.Rule{
-		Effect:  spi.EffectAllow,
-		Actions: []string{"project.read"},
-		When:    []expr.Cond{expr.Eq("resource.env", "prod")},
-		Fields:  schema.SomeFields("id", "name"),
-	}))
+	store.AddGrant("", "alice", spi.DirectGrant("g1",
+		spi.Allow(schema.SomeFields("id", "name"), "project.read").
+			WithWhen(expr.Eq("resource.env", "prod")),
+	))
 
 	// 3. 构建 Engine（并发安全，进程内单例复用）
 	eng, err := authz.New(
@@ -125,9 +123,9 @@ func main() {
 	dec := eng.Decide(ctx, authz.Subject{ID: "alice"}, authz.Request{
 		Action: "project.read",
 		Resource: authz.Resource{
-			Type:     "project",
-			ID:       "p1",
-			AttrSets: []map[string]string{{"env": "prod"}},
+			Type:  "project",
+			ID:    "p1",
+			State: authz.State{Attrs: map[string]string{"env": "prod"}},
 		},
 	})
 	fmt.Printf("allowed=%v reason=%s fields=%+v\n", dec.Allowed, dec.Reason, dec.Fields)

@@ -185,10 +185,13 @@ func (r *Registry) ValidateFields(action string, fs FieldSet) error {
 	if !ok {
 		return fmt.Errorf("schema: unknown action %q", action)
 	}
-	if fs.All || len(meta.DeclaredFields) == 0 {
+	if !fs.IsSet() {
+		return fmt.Errorf("schema: FieldSet is unset")
+	}
+	if fs.IsAll() || len(meta.DeclaredFields) == 0 {
 		return nil
 	}
-	for _, f := range fs.List {
+	for _, f := range fs.list {
 		if !slices.Contains(meta.DeclaredFields, f) {
 			return fmt.Errorf("schema: action %q does not declare field %q", action, f)
 		}

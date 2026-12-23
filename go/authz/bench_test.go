@@ -5,18 +5,18 @@ import (
 	"testing"
 
 	"github.com/A1rcreach/air-kit/go/authz"
-	"github.com/A1rcreach/air-kit/go/authz/authztest"
+	"github.com/A1rcreach/air-kit/go/authz/memory"
 	"github.com/A1rcreach/air-kit/go/authz/expr"
+	"github.com/A1rcreach/air-kit/go/authz/schema"
 	"github.com/A1rcreach/air-kit/go/authz/spi"
 )
 
 func BenchmarkSnapshotDecide(b *testing.B) {
 	ctx := context.Background()
-	store := authztest.NewMemoryStore().
+	store := memory.NewStore().
 		SetPrincipal(spi.PrincipalRecord{ID: "alice", Groups: []string{"eng", "sre"}}).
-		AddGrant("", "alice", authztest.DirectGrant("g1",
-			authztest.AllowRuleWhen([]string{"doc.read"},
-				expr.Attr("resource.env").In("dev", "staging", "prod"),
+		AddGrant("", "alice", spi.DirectGrant("g1",
+			spi.Allow(schema.AllFields(), "doc.read").WithWhen(expr.Attr("resource.env").In("dev", "staging", "prod"),
 				expr.SetAttr("subject.groups").Contains("eng"),
 			),
 		))
@@ -34,7 +34,7 @@ func BenchmarkSnapshotDecide(b *testing.B) {
 		Resource: authz.Resource{
 			Type:     "doc",
 			ID:       "d1",
-			AttrSets: []map[string]string{{"env": "prod"}},
+			State: authz.State{Attrs: map[string]string{"env": "prod"}},
 		},
 	}
 
@@ -49,9 +49,9 @@ func BenchmarkSnapshotDecide(b *testing.B) {
 
 func BenchmarkStillValidFastPath(b *testing.B) {
 	ctx := context.Background()
-	store := authztest.NewMemoryStore().
+	store := memory.NewStore().
 		SetPrincipal(spi.PrincipalRecord{ID: "alice"}).
-		AddGrant("", "alice", authztest.DirectGrant("g1", authztest.AllowRule("doc.read")))
+		AddGrant("", "alice", spi.DirectGrant("g1", spi.Allow(schema.AllFields(), "doc.read")))
 
 	eng, err := authz.New(
 		authz.WithRegistry(testRegistry()),

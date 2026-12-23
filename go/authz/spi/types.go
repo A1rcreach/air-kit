@@ -8,6 +8,7 @@ package spi
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 
 	"github.com/A1rcreach/air-kit/go/authz/expr"
 	"github.com/A1rcreach/air-kit/go/authz/schema"
@@ -25,6 +26,7 @@ const (
 // Rule is a single allow or deny statement over one or more action patterns,
 // guarded by typed conditions and an explicit result-field projection.
 //
+// Prefer Allow and Deny constructors so Effect and Fields are never left unset.
 // Fields is required on the wire: JSON must carry an explicit FieldSet object
 // ({"all":true}, {"list":[...]}, or {"list":[]}). Omitted fields fail decoding.
 type Rule struct {
@@ -32,6 +34,52 @@ type Rule struct {
 	Actions []string        `json:"actions"`
 	When    []expr.Cond     `json:"when,omitempty"`
 	Fields  schema.FieldSet `json:"fields"`
+}
+
+// Allow constructs an allow Rule with an explicit FieldSet and action patterns.
+func Allow(fields schema.FieldSet, actions ...string) Rule {
+	return Rule{
+		Effect:  EffectAllow,
+		Actions: slices.Clone(actions),
+		Fields:  fields.Clone(),
+	}
+}
+
+// Deny constructs a deny Rule for actions. Deny rules never project fields and
+// carry schema.NoFields() so Fields is always explicitly set.
+func Deny(actions ...string) Rule {
+	return Rule{
+		Effect:  EffectDeny,
+		Actions: slices.Clone(actions),
+		Fields:  schema.NoFields(),
+	}
+}
+
+// WithWhen returns a copy of r with conds appended to its condition list.
+func (r Rule) WithWhen(conds ...expr.Cond) Rule {
+	if len(conds) == 0 {
+		return r
+	}
+	when := make([]expr.Cond, 0, len(r.When)+len(conds))
+	when = append(when, r.When...)
+	when = append(when, conds...)
+	r.When = when
+	return r
+}
+
+// Validate checks that r has a valid effect, at least one action pattern, and
+// an explicitly initialized FieldSet.
+func (r Rule) Validate() error {
+	if r.Effect != EffectAllow && r.Effect != EffectDeny {
+		return fmt.Errorf("spi: invalid rule effect %q", r.Effect)
+	}
+	if len(r.Actions) == 0 {
+		return fmt.Errorf("spi: rule requires at least one action")
+	}
+	if !r.Fields.IsSet() {
+		return fmt.Errorf("spi: rule fields must be explicitly set")
+	}
+	return nil
 }
 
 // UnmarshalJSON requires an explicit fields object and rejects legacy encodings.
@@ -99,6 +147,42 @@ type Grant struct {
 	Platform  bool  `json:"platform,omitempty"`
 	NotBefore int64 `json:"not_before,omitempty"`
 	NotAfter  int64 `json:"not_after,omitempty"`
+}
+
+// RoleGrant creates a role-backed Grant with optional organizational scopes.
+func RoleGrant(id, role string, scopes ...scope.Ref) Grant {
+	return Grant{
+		ID:     id,
+		Source: GrantRole,
+		Role:   role,
+		Scopes: slices.Clone(scopes),
+	}
+}
+
+// DirectGrant creates a direct-rule Grant.
+func DirectGrant(id string, rules ...Rule) Grant {
+	return Grant{
+		ID:     id,
+		Source: GrantDirect,
+		Rules:  slices.Clone(rules),
+	}
+}
+
+// PlatformGrant creates an explicit cross-tenant Platform Grant.
+func PlatformGrant(id string, rules ...Rule) Grant {
+	return Grant{
+		ID:       id,
+		Source:   GrantPlatform,
+		Platform: true,
+		Rules:    slices.Clone(rules),
+	}
+}
+
+// WithWindow returns a copy of g with its validity window set.
+func (g Grant) WithWindow(notBefore, notAfter int64) Grant {
+	g.NotBefore = notBefore
+	g.NotAfter = notAfter
+	return g
 }
 
 // Window returns the grant's validity interval.

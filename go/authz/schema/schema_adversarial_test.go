@@ -113,12 +113,12 @@ func TestActionPatternAdversarialBoundaries(t *testing.T) {
 
 func TestFieldSetAdditionalOperations(t *testing.T) {
 	all := schema.AllFields()
-	if !all.All || all.List != nil {
-		t.Fatal("AllFields must have All=true and nil List")
+	if !all.IsSet() || !all.IsAll() || all.Names() != nil {
+		t.Fatal("AllFields must have IsSet=true, IsAll=true and nil Names")
 	}
 	s := schema.SomeFields("b", "", "a", "b")
-	if !slices.Equal(s.List, []string{"a", "b"}) {
-		t.Fatalf("unexpected List: %v", s.List)
+	if !s.IsSet() || s.IsAll() || !slices.Equal(s.Names(), []string{"a", "b"}) {
+		t.Fatalf("unexpected Names: %v", s.Names())
 	}
 	if !s.Allows("a") || s.Allows("z") {
 		t.Fatal("Allows failed")

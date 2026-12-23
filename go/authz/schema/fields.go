@@ -7,116 +7,147 @@ import (
 	"slices"
 )
 
-// FieldSet is an explicit result-field projection.
-//
-// All=true means every declared field is permitted.
-// All=false means ONLY the sorted unique fields in List are permitted;
-// an empty List permits NO fields (never all fields).
+type fieldMode uint8
+
+const (
+	fieldUnset fieldMode = iota
+	fieldAll
+	fieldList
+)
+
+// FieldSet is an explicit result-field projection with three internal states:
+//   - zero value (unset): IsSet() == false; rejected by rule validation.
+//   - AllFields(): every declared field is permitted.
+//   - NoFields() / SomeFields(...): only the sorted unique fields in list are
+//     permitted; an empty list permits zero fields (never all fields).
 //
 // JSON encoding (wire / storage):
 //
 //	{"all":true}              → AllFields
 //	{"list":["id","title"]}   → SomeFields
-//	{"list":[]}               → NoFields
+//	{"list":[]}               → NoFields (and unset, e.g. on denied Decisions)
 //
 // A JSON array, a missing object key on a Rule, all:true with a list key,
-// and objects that cannot be classified are rejected.
+// and objects that cannot be classified are rejected on decode.
 type FieldSet struct {
-	All  bool
-	List []string
+	mode fieldMode
+	list []string
 }
 
 // AllFields returns an unrestricted FieldSet.
-func AllFields() FieldSet { return FieldSet{All: true} }
+func AllFields() FieldSet { return FieldSet{mode: fieldAll} }
 
-// NoFields returns a FieldSet permitting zero fields.
-func NoFields() FieldSet { return FieldSet{} }
+// NoFields returns an explicitly initialized FieldSet permitting zero fields.
+func NoFields() FieldSet { return FieldSet{mode: fieldList} }
 
 // SomeFields returns a restricted FieldSet containing only the named fields.
 func SomeFields(fields ...string) FieldSet {
-	return FieldSet{List: uniqueSorted(fields)}
+	return FieldSet{mode: fieldList, list: uniqueSorted(fields)}
+}
+
+// IsSet reports whether f was explicitly constructed (not the zero value).
+func (f FieldSet) IsSet() bool { return f.mode != fieldUnset }
+
+// IsAll reports whether every declared field is permitted.
+func (f FieldSet) IsAll() bool { return f.mode == fieldAll }
+
+// Names returns a copy of the permitted field names when IsAll() is false.
+func (f FieldSet) Names() []string {
+	if f.mode != fieldList || len(f.list) == 0 {
+		return nil
+	}
+	return slices.Clone(f.list)
 }
 
 // Clone returns a deep copy of f.
 func (f FieldSet) Clone() FieldSet {
-	if f.All {
-		return AllFields()
+	if f.mode != fieldList {
+		return FieldSet{mode: f.mode}
 	}
-	return FieldSet{List: slices.Clone(f.List)}
+	return FieldSet{mode: fieldList, list: slices.Clone(f.list)}
 }
 
 // Allows reports whether name is included in the projection.
 func (f FieldSet) Allows(name string) bool {
-	return f.All || slices.Contains(f.List, name)
+	if f.mode == fieldAll {
+		return true
+	}
+	return f.mode == fieldList && slices.Contains(f.list, name)
 }
 
 // IsEmpty reports whether no fields at all are permitted.
 func (f FieldSet) IsEmpty() bool {
-	return !f.All && len(f.List) == 0
+	return f.mode != fieldAll && len(f.list) == 0
 }
 
 // Union returns the combined projection of f and other.
 func (f FieldSet) Union(other FieldSet) FieldSet {
-	if f.All || other.All {
+	if f.mode == fieldAll || other.mode == fieldAll {
 		return AllFields()
 	}
-	combined := make([]string, 0, len(f.List)+len(other.List))
-	combined = append(combined, f.List...)
-	combined = append(combined, other.List...)
-	return FieldSet{List: uniqueSorted(combined)}
+	if f.mode == fieldUnset && other.mode == fieldUnset {
+		return FieldSet{}
+	}
+	combined := make([]string, 0, len(f.list)+len(other.list))
+	combined = append(combined, f.list...)
+	combined = append(combined, other.list...)
+	return FieldSet{mode: fieldList, list: uniqueSorted(combined)}
 }
 
 // Intersect returns the narrowed projection permitted by both f and other.
 func (f FieldSet) Intersect(other FieldSet) FieldSet {
-	if f.All {
-		return FieldSet{All: other.All, List: slices.Clone(other.List)}
+	if f.mode == fieldAll {
+		return other.Clone()
 	}
-	if other.All {
-		return FieldSet{All: f.All, List: slices.Clone(f.List)}
+	if other.mode == fieldAll {
+		return f.Clone()
+	}
+	if f.mode == fieldUnset && other.mode == fieldUnset {
+		return FieldSet{}
 	}
 	var out []string
-	for _, x := range f.List {
-		if slices.Contains(other.List, x) {
+	for _, x := range f.list {
+		if slices.Contains(other.list, x) {
 			out = append(out, x)
 		}
 	}
-	return FieldSet{List: out}
+	return FieldSet{mode: fieldList, list: out}
 }
 
 // Covers reports whether f permits every field permitted by want.
 func (f FieldSet) Covers(want FieldSet) bool {
-	if f.All {
+	if f.mode == fieldAll {
 		return true
 	}
-	if want.All {
+	if want.mode == fieldAll {
 		return false
 	}
-	for _, x := range want.List {
-		if !slices.Contains(f.List, x) {
+	for _, x := range want.list {
+		if !slices.Contains(f.list, x) {
 			return false
 		}
 	}
 	return true
 }
 
-// Equal reports whether f and other represent the exact same projection.
+// Equal reports whether f and other represent the exact same projection state.
 func (f FieldSet) Equal(other FieldSet) bool {
-	if f.All != other.All {
+	if f.mode != other.mode {
 		return false
 	}
-	if f.All {
+	if f.mode != fieldList {
 		return true
 	}
-	return slices.Equal(f.List, other.List)
+	return slices.Equal(f.list, other.list)
 }
 
-// MarshalJSON encodes the three explicit FieldSet states.
-// Empty List is always emitted as "list":[] (never omitted, never null).
+// MarshalJSON encodes FieldSet. AllFields emits {"all":true}; NoFields,
+// SomeFields, and the unset zero value emit {"list":[...]} (never null).
 func (f FieldSet) MarshalJSON() ([]byte, error) {
-	if f.All {
+	if f.mode == fieldAll {
 		return []byte(`{"all":true}`), nil
 	}
-	list := f.List
+	list := f.list
 	if list == nil {
 		list = []string{}
 	}

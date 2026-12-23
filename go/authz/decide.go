@@ -43,8 +43,7 @@ func (s *Snapshot) decideOnce(ctx context.Context, req Request, rec *audit.Recor
 		return Decision{Reason: audit.ReasonAuthzUnavailable, Detail: "nil snapshot"}
 	}
 	base := Decision{
-		Revision:         s.revision,
-		NextTransitionAt: s.nextTransitionAt,
+		Revision: s.revision,
 	}
 
 	// 1. Lookup action metadata in registry.
@@ -96,6 +95,14 @@ func (s *Snapshot) decideOnce(ctx context.Context, req Request, rec *audit.Recor
 			rec.Record(*s.refusedStep)
 		}
 		return *s.refused
+	}
+
+	// Reject ambiguous resources that populate both single State and multi States.
+	if !req.Resource.State.IsEmpty() && len(req.Resource.States) > 0 {
+		base.Reason = audit.ReasonImplicitDeny
+		base.Detail = "ambiguous resource: both State and States are populated"
+		rec.Record(audit.Step{Kind: audit.StepDecision, Code: base.Reason, Detail: base.Detail})
+		return base
 	}
 
 	// 5. Authentication required for ModeSelf and ModeAuthorized.

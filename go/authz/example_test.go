@@ -5,7 +5,7 @@ import (
 	"fmt"
 
 	"github.com/A1rcreach/air-kit/go/authz"
-	"github.com/A1rcreach/air-kit/go/authz/authztest"
+	"github.com/A1rcreach/air-kit/go/authz/memory"
 	"github.com/A1rcreach/air-kit/go/authz/expr"
 	"github.com/A1rcreach/air-kit/go/authz/schema"
 	"github.com/A1rcreach/air-kit/go/authz/scope"
@@ -20,10 +20,10 @@ func Example_singleTenantMinimal() {
 			Effect: schema.EffectRead,
 		})
 
-	store := authztest.NewMemoryStore().
+	store := memory.NewStore().
 		SetPrincipal(spi.PrincipalRecord{ID: "alice"}).
-		AddGrant("", "alice", authztest.DirectGrant("g1",
-			authztest.AllowRuleWhen([]string{"project.read"}, expr.Attr("resource.env").Eq("prod")),
+		AddGrant("", "alice", spi.DirectGrant("g1",
+			spi.Allow(schema.AllFields(), "project.read").WithWhen(expr.Attr("resource.env").Eq("prod")),
 		))
 
 	eng, _ := authz.New(
@@ -36,7 +36,7 @@ func Example_singleTenantMinimal() {
 		Resource: authz.Resource{
 			Type:     "project",
 			ID:       "p1",
-			AttrSets: []map[string]string{{"env": "prod"}},
+			State: authz.State{Attrs: map[string]string{"env": "prod"}},
 		},
 	})
 	fmt.Println(dec.Allowed, dec.Reason)
@@ -64,9 +64,9 @@ func Example_multiTenantTreeOrganization() {
 			Inheritance: scope.InheritDownward,
 		})
 
-	store := authztest.NewMemoryStore().
+	store := memory.NewStore().
 		SetPrincipal(spi.PrincipalRecord{ID: "alice", Tenant: "acme"}).
-		SetRole("acme", "deployer", authztest.AllowRule("repo.deploy"))
+		SetRole("acme", "deployer", spi.Allow(schema.AllFields(), "repo.deploy"))
 
 	eng, _ := authz.New(
 		authz.WithMultiTenant(),
@@ -107,9 +107,9 @@ func Example_matrixOrganizationDAG() {
 			Roles: []string{"auditor"},
 		})
 
-	store := authztest.NewMemoryStore().
+	store := memory.NewStore().
 		SetPrincipal(spi.PrincipalRecord{ID: "carol", Tenant: "corp"}).
-		SetRole("corp", "auditor", authztest.AllowRule("dataset.read"))
+		SetRole("corp", "auditor", spi.Allow(schema.AllFields(), "dataset.read"))
 
 	eng, _ := authz.New(
 		authz.WithMultiTenant(),
