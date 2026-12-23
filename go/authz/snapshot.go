@@ -39,17 +39,28 @@ type Snapshot struct {
 	revision         int64
 	capturedAt       int64
 	nextTransitionAt int64
-	attenuations     []spi.Attenuation
-	exactDeny        map[string][]indexedRule
-	wildcardDeny     []indexedRule
-	exactAllow       map[string][]indexedRule
-	wildcardAllow    []indexedRule
-	refused          *Decision
-	refusedStep      *audit.Step
-	registry         *schema.Registry
-	orgResolver      scope.OrgResolver
-	relResolver      spi.RelationResolver
-	evalOpts         expr.EvalOptions
+	// timeline holds every grant that is active now or becomes active later
+	// (already expired grants excluded), with role rules materialized. It is
+	// populated only when nextTransitionAt != 0, i.e. when the grant set can
+	// still change with time, and is read only by validity computation.
+	timeline []spi.Grant
+	// usesClock reports whether any retained rule or attenuation condition
+	// reads context.now.
+	usesClock bool
+	// membershipRoles are role names conferred by organizational memberships,
+	// which have no time window. Recorded only together with timeline.
+	membershipRoles []string
+	attenuations    []spi.Attenuation
+	exactDeny       map[string][]indexedRule
+	wildcardDeny    []indexedRule
+	exactAllow      map[string][]indexedRule
+	wildcardAllow   []indexedRule
+	refused         *Decision
+	refusedStep     *audit.Step
+	registry        *schema.Registry
+	orgResolver     scope.OrgResolver
+	relResolver     spi.RelationResolver
+	evalOpts        expr.EvalOptions
 }
 
 // Revision returns the authorization revision captured by this snapshot.

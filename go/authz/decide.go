@@ -38,7 +38,7 @@ func (s *Snapshot) DecideBatch(ctx context.Context, reqs []Request) []Decision {
 	return out
 }
 
-func (s *Snapshot) evaluate(ctx context.Context, req Request, rec *audit.Recorder) Decision {
+func (s *Snapshot) decideOnce(ctx context.Context, req Request, rec *audit.Recorder) Decision {
 	if s == nil {
 		return Decision{Reason: audit.ReasonAuthzUnavailable, Detail: "nil snapshot"}
 	}

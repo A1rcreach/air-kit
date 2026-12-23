@@ -353,6 +353,7 @@ func (e *Engine) loadSnapshotInView(
 			revision:     rev,
 			capturedAt:   now,
 			attenuations: subj.Attenuations,
+			usesClock:    grantsUseClock(nil, nil, subj.Attenuations),
 			registry:     e.registry,
 			orgResolver:  e.orgResolver,
 			relResolver:  e.relResolver,
@@ -375,25 +376,38 @@ func (e *Engine) loadSnapshotInView(
 
 	var activeRoles []string
 	var activeGrants []spi.Grant
+	// pendingGrants holds grants that are not active now but become active at a
+	// future NotBefore. They never take part in current decisions; they are kept
+	// only so per-decision validity can see authorizations that start later.
+	var pendingGrants []spi.Grant
+	var roleNames []string
 	for _, g := range held {
 		if e.tenantMode == MultiTenant && g.Tenant != "" && g.Tenant != tenant && !g.Platform && g.Source != spi.GrantPlatform {
 			continue
 		}
 		updateNext(g.NotBefore)
 		updateNext(g.NotAfter)
-		if !g.Active(now) {
+		active := g.Active(now)
+		pending := !active && g.Window().Valid() && g.NotBefore > now
+		if !active && !pending {
 			continue
 		}
-		if g.Source == spi.GrantRole && g.Role != "" {
-			if !slices.Contains(activeRoles, g.Role) {
+		if g.Source == spi.GrantRole && g.Role != "" && !slices.Contains(roleNames, g.Role) {
+			roleNames = append(roleNames, g.Role)
+		}
+		if active {
+			if g.Source == spi.GrantRole && g.Role != "" && !slices.Contains(activeRoles, g.Role) {
 				activeRoles = append(activeRoles, g.Role)
 			}
+			activeGrants = append(activeGrants, g)
+		} else {
+			pendingGrants = append(pendingGrants, g)
 		}
-		activeGrants = append(activeGrants, g)
 	}
 
 	// Collect scoped roles and scope refs from organizational memberships.
 	var subjectScopeRefs []string
+	var membershipRoles []string
 	for _, m := range memberships {
 		if !m.At.IsZero() {
 			subjectScopeRefs = append(subjectScopeRefs, m.At.String())
@@ -401,6 +415,9 @@ func (e *Engine) loadSnapshotInView(
 		for _, r := range m.Roles {
 			if r != "" && !slices.Contains(activeRoles, r) {
 				activeRoles = append(activeRoles, r)
+			}
+			if r != "" && nextAt != 0 && !slices.Contains(membershipRoles, r) {
+				membershipRoles = append(membershipRoles, r)
 			}
 		}
 	}
@@ -410,8 +427,15 @@ func (e *Engine) loadSnapshotInView(
 
 	// Materialize role versions into grants.
 	roleRules := make(map[string][]spi.Rule, len(activeRoles))
-	if len(activeRoles) > 0 {
-		versions, err := view.RoleVersions(ctx, tenant, activeRoles)
+	for _, m := range memberships {
+		for _, r := range m.Roles {
+			if r != "" && !slices.Contains(roleNames, r) {
+				roleNames = append(roleNames, r)
+			}
+		}
+	}
+	if len(roleNames) > 0 {
+		versions, err := view.RoleVersions(ctx, tenant, roleNames)
 		if err != nil {
 			return nil, err
 		}
@@ -449,6 +473,17 @@ func (e *Engine) loadSnapshotInView(
 		}
 	}
 
+	var timeline []spi.Grant
+	if nextAt != 0 {
+		timeline = slices.Clone(materialized)
+		for _, g := range pendingGrants {
+			if g.Source == spi.GrantRole && g.Role != "" && len(g.Rules) == 0 {
+				g.Rules = roleRules[g.Role]
+			}
+			timeline = append(timeline, g)
+		}
+	}
+
 	grantIDs := make([]string, 0, len(materialized))
 	for _, g := range materialized {
 		if g.ID != "" {
@@ -468,6 +503,9 @@ func (e *Engine) loadSnapshotInView(
 		revision:         rev,
 		capturedAt:       now,
 		nextTransitionAt: nextAt,
+		timeline:         timeline,
+		membershipRoles:  membershipRoles,
+		usesClock:        grantsUseClock(materialized, pendingGrants, subj.Attenuations),
 		attenuations:     subj.Attenuations,
 		registry:         e.registry,
 		orgResolver:      e.orgResolver,
