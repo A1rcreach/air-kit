@@ -18,6 +18,8 @@
 8. [长连接 O(1) 复核与列表裁剪](#长连接-o1-复核与列表裁剪)
 9. [SPI 适配清单](#spi-适配清单)
 10. [ReasonCode 速查表](#reasoncode-速查表)
+11. [性质测试（Property Tests）](#性质测试property-tests)
+12. [规则 Fields 编码（已知歧义与目标态）](#规则-fields-编码已知歧义与目标态)
 
 ---
 
@@ -232,3 +234,48 @@ func main() {
 | `authz_unavailable` | 底层存储、组织或关系解析失败（Fail-Closed） | 否 |
 
 更多完整可运行示例请直接查看 `example_test.go`。
+
+---
+
+## 性质测试（Property Tests）
+
+`authz/property_test.go` 用固定种子的确定性随机（标准库 `math/rand`，零第三方）固化四条数学不变量：
+
+1. **Deny 绝对优先**：任意规则集上注入一条匹配请求的显式 Deny 后，结果必为 `ReasonExplicitDeny`。
+2. **布尔对称性**：Kleene-K3 下任意重排 `All` / `Any` 子条件顺序，求值结果（含 `TriUnknown`）恒等。
+3. **并集单调性**：只新增 Allow 规则时，原先允许的请求仍然允许；可见字段只按 `FieldSet.Union` 扩大或不变（`after.Covers(before)`）。
+4. **委托健全性**：`AuthorizeDelegation` 通过后，被委托方在委托规则下允许的请求，持有者也必须允许，且持有者字段覆盖被委托方字段；委托时间窗 ⊆ 持有者时间窗。
+
+失败时打印 `seed` 与最小反例，可单独重放。
+
+---
+
+## 规则 Fields 编码（已知歧义与目标态）
+
+### 现状（v0.1.x，刻意未在本版本打破）
+
+| 层 | 类型 | 空值语义 |
+|---|---|---|
+| 运行时投影 | `schema.FieldSet{All, List}` | `All=false` 且 `List` 空 = **零字段**（`NoFields`） |
+| 规则存储 / JSON | `spi.Rule.Fields []string` `omitempty` | 空 / 省略 = **全部字段**（`AllFields`） |
+| 决策裁剪输出 | `FieldSet.Slice()` → `[]string` | `All=true` 时返回 `nil`（宿主常解释为全部字段） |
+
+因此 **`Rule.Fields` 无法表达「允许动作但零字段」**；空切片在规则里与「全集」绑定，在运行时 `FieldSet` 里却与「空集」绑定。这是存储编码尖角，不是运行时投影的 bug。
+
+### 目标态（破坏性、零垫片；需与宿主 API / 前端契约同步）
+
+把规则与决策线上的投影改成显式结构，例如直接序列化 `FieldSet`：
+
+```json
+{ "all": true }
+{ "list": ["id", "title"] }
+{ "list": [] }
+```
+
+- `all: true` → 全部字段  
+- `list: [...]` → 仅这些字段  
+- `list: []` 且无 `all` → 零字段  
+
+迁移：存量空 `fields` / 省略 → `{ "all": true }`；非空数组 → `{ "list": [...] }`。
+
+**影响面（宿主侧，本仓库不改）**：AirCLI-CTL 的 `api.RoleRule.Fields`、`api.AccessDecision.Fields`、`api.Grant.Fields`（forward）、`policy.ruleFromAPI` / `rulesAPI`、角色/授权 JSON 持久化；AirCLI-Web `contract.ts` 的 `AccessDecision.fields` 与身份模块 `WireRule.fields`。应在同一变更里改掉「empty means every field」注释与前端解释，不留双语义垫片。

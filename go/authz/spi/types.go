@@ -29,7 +29,8 @@ type Rule struct {
 }
 
 // FieldSet returns the explicit FieldSet projection of r.
-// Empty r.Fields means unrestricted (AllFields).
+// Empty r.Fields means unrestricted (AllFields); NoFields is inexpressible
+// in this []string encoding (see schema.FieldSetFromRule).
 func (r Rule) FieldSet() schema.FieldSet {
 	return schema.FieldSetFromRule(r.Fields)
 }

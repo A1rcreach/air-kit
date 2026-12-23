@@ -23,8 +23,14 @@ func SomeFields(fields ...string) FieldSet {
 	return FieldSet{List: uniqueSorted(fields)}
 }
 
-// FieldSetFromRule converts a stored rule's omitempty field list:
-// empty means unrestricted (AllFields), non-empty means restricted to those exact fields.
+// FieldSetFromRule converts a stored rule's omitempty []string field list.
+//
+// Historical wire/storage encoding (ambiguous, kept until a coordinated break):
+//   - empty / omitted  → AllFields (unrestricted)
+//   - non-empty list   → SomeFields(list)
+// Zero fields (NoFields) cannot be expressed in this encoding at all.
+// Runtime FieldSet itself is unambiguous: All=false with empty List means NoFields.
+// Future breaking encoding should carry an explicit All flag (see authz README).
 func FieldSetFromRule(fields []string) FieldSet {
 	if len(fields) == 0 {
 		return AllFields()
